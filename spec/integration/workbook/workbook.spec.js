@@ -378,6 +378,9 @@ describe('Workbook', () => {
 
         const deleted = await load(area('a!$A$1:$B$2,a!#REF!,#REF!'))
         expect(deleted.worksheets[0].pageSetup.printArea).to.equal('A1:B2')
+
+        const twice = await load(area(' a!$A$1:a!$B$2 '))
+        expect(twice.worksheets[0].pageSetup.printArea).to.equal('A1:B2')
       })
 
       it('leaves out what is not an area', async () => {
@@ -387,6 +390,7 @@ describe('Workbook', () => {
           'a!#REF!',
           'OFFSET(a!$A$1,0,0,5,5)',
           'a!$A$1:MyRange',
+          'a!$A$1:a!$B$2+a!$C$1',
           'AB12C',
           'a!$A$1,MyRange',
           'a!a1:b2',

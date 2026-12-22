@@ -14,6 +14,18 @@ const expectations = [
     tests: ['render', 'renderIn', 'parse'],
   },
   {
+    title: 'Defined Names with spaces and with the sheet twice',
+    create() {
+      return new DefinedNameXform()
+    },
+    xml: "<definedName name=\"foo\"> bar!$A$1:bar!$C$1, 'a!b'!$A$1:'a!b'!$C$1,'a:b'!$A$1 </definedName>",
+    parsedModel: {
+      name: 'foo',
+      ranges: ['bar!$A$1:$C$1', "'a!b'!$A$1:$C$1", "'a:b'!$A$1"],
+    },
+    tests: ['parse'],
+  },
+  {
     title: 'Print Area',
     create() {
       return new DefinedNameXform()
