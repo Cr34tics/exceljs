@@ -63,6 +63,9 @@ describe('DefinedNameXform', () => {
       ["'a, ''b'''!$A$1", 'Bl\u00e4tter!$B$2'],
     ],
     ['S!$A$1,S!#REF!', ['S!$A$1']],
+    // the sheet can be there twice
+    ["'a ''b'!$A$1:'a ''b'!$B$2", ["'a ''b'!$A$1:$B$2"]],
+    ['S!$A$1:S!$B$2, S!$A:S!$B', ['S!$A$1:$B$2', 'S!$A:$B']],
     // earlier versions put a $ before each part of a print area or title
     ["'a$$ b'!$$A$1:$ B2", ["'a$$ b'!$A$1:$B2"]],
     ['S!$$A:$$B,S!$$1:$$2', ['S!$A:$B', 'S!$1:$2']],
@@ -93,6 +96,8 @@ describe('DefinedNameXform', () => {
     'S!$A$1 S!$A:$A',
     'OFFSET(S!$A$1,0,0,2,1)',
     'S!$A$1:INDEX(S!$A:$A,3)',
+    'S!$A$1:T!$B$2',
+    'S!$A$1:S!$B$2+1',
   ].forEach((text) => {
     it(`takes ${text} for a formula`, () => {
       expect(parse(text)).to.deep.equal([])
