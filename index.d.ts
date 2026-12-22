@@ -870,6 +870,12 @@ export interface PageSetup {
   firstPageNumber: number
 
   /**
+   * Whether `firstPageNumber` is in use: `false` in a file without one, whose
+   * `firstPageNumber` is 1. Any other number is used anyway.
+   */
+  useFirstPageNumber: boolean
+
+  /**
    * How many copies to print
    */
   copies: number
@@ -1171,6 +1177,10 @@ export interface Cvfo {
 export interface ConditionalFormattingBaseRule {
   priority: number
   style?: Partial<Style>
+  /**
+   * Keeps the rules with a lower priority from being applied to a cell that this one matches
+   */
+  stopIfTrue?: boolean
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
   type: 'expression'
@@ -1193,6 +1203,14 @@ export interface Top10RuleType extends ConditionalFormattingBaseRule {
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
   type: 'aboveAverage'
   aboveAverage: boolean
+  /**
+   * Also matches cells that are equal to the average
+   */
+  equalAverage?: boolean
+  /**
+   * Number of standard deviations that a cell has to be above or below the average
+   */
+  stdDev?: number
 }
 
 export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
@@ -1214,6 +1232,21 @@ export interface ContainsTextRuleType extends ConditionalFormattingBaseRule {
   type: 'containsText'
   operator?: ContainsTextOperators
   text?: string
+}
+
+/**
+ * Rules that are written as they are in a file, with a formula for the text ones
+ */
+export interface OtherRuleType extends ConditionalFormattingBaseRule {
+  type:
+    | 'beginsWith'
+    | 'endsWith'
+    | 'notContainsText'
+    | 'duplicateValues'
+    | 'uniqueValues'
+  operator?: 'beginsWith' | 'endsWith' | 'notContains'
+  text?: string
+  formulae?: any[]
 }
 
 export interface TimePeriodRuleType extends ConditionalFormattingBaseRule {
@@ -1243,6 +1276,7 @@ export type ConditionalFormattingRule =
   | ColorScaleRuleType
   | IconSetRuleType
   | ContainsTextRuleType
+  | OtherRuleType
   | TimePeriodRuleType
   | DataBarRuleType
 
@@ -2240,12 +2274,15 @@ export namespace stream {
 
       /**
        * 	Specifies whether to use shared strings in the workbook. Default is false
+       * for a WorkbookWriter. `xlsx.write*()` always uses them
        */
       useSharedStrings: boolean
 
       /**
        * Specifies whether to add style information to the workbook.
-       * Styles can add some performance overhead. Default is false
+       * Styles can add some performance overhead. Conditional formats and
+       * table columns keep their styles either way. Default is false for a
+       * WorkbookWriter, and true for `xlsx.write*()`
        */
       useStyles: boolean
     }
@@ -2280,8 +2317,7 @@ export namespace stream {
 
     interface WorkbookStreamWriterOptions extends WorkbookWriterOptions {
       /**
-       * Specifies whether to add style information to the workbook.
-       * Styles can add some performance overhead. Default is false
+       * Zip options that are passed to Archiver. Default is undefined
        */
       zip: Partial<ArchiverZipOptions>
     }

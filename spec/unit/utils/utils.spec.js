@@ -25,15 +25,35 @@ describe('utils', () => {
     })
   })
   describe('isDateFmt', () => {
-    ;['yyyy-mm-dd'].forEach((fmt) => {
+    ;['yyyy-mm-dd', '"["yyyy', '_-yyyy', '\\_d'].forEach((fmt) => {
       it(`'${fmt}' a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.true()
       })
     })
-    ;['', '[Green]#,##0 ;[Red](#,##0)'].forEach((fmt) => {
+    ;[
+      '',
+      '[Green]#,##0 ;[Red](#,##0)',
+      '0\\d',
+      '_-* #,##0.00\\ _D_M_-',
+      '0*d',
+      '0"days',
+    ].forEach((fmt) => {
       it(`'${fmt}' is not a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.false()
       })
+    })
+    it('takes the [ of a format in one pass', () => {
+      // every cell asks: the square of their number took 7 s for 100,000 cells
+      const fmt = '['.repeat(255)
+      for (let i = 0; i < 100000; i++) {
+        utils.isDateFmt(fmt)
+      }
+    })
+    it('reads only as much of a format as Excel allows', () => {
+      const text = `"${'d'.repeat(260)}"`
+      expect(utils.isDateFmt(`yyyy${text}`)).to.be.true()
+      expect(utils.isDateFmt(`0${text}`)).to.be.false()
+      expect(utils.isDateFmt(`${text}yyyy`)).to.be.false()
     })
   })
 

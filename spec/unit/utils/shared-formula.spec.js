@@ -131,6 +131,12 @@ describe('shared-formula', () => {
       })
     })
 
+    // GHSA-pr65-54q8-vhqm: this took time quadratic in the number of dashes
+    it('takes a long run of dashes in one pass', () => {
+      const dashes = '-'.repeat(100000)
+      expect(slideFormula(`${dashes}A1`, 'A2', 'A3')).to.equal(`${dashes}A2`)
+    })
+
     // each of these exceeds the timeout if the time grows with the square
     ;['-', '[', "['"].forEach((part) => {
       it(`takes linear time for many ${part}`, () => {

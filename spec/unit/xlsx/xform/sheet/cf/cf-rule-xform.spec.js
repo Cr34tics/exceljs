@@ -137,6 +137,95 @@ const expectations = [
     },
     tests: ['render', 'parse'],
   },
+  ...[null, '', 0].map((stdDev) => ({
+    title: `Above Average with the stdDev ${JSON.stringify(stdDev)}`,
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: { type: 'aboveAverage', priority: 1, stdDev },
+    xml: '<cfRule type="aboveAverage" priority="1" />',
+    tests: ['render'],
+  })),
+  {
+    title: 'Contains Text without a text',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsBlanks',
+      ref: 'A1:A2',
+      priority: 1,
+      text: null,
+    },
+    xml: `
+      <cfRule type="containsBlanks" priority="1">
+        <formula>LEN(TRIM(A1))=0</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
+    // GHSA-j5p2-gcf6-8mc3
+    title: 'Contains Text with quotes',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: 'A1:A2',
+      dxfId: 1,
+      priority: 1,
+      text: 'a")),HYPERLINK("http://evil","x',
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1" text="a&quot;)),HYPERLINK(&quot;http://evil&quot;,&quot;x">
+        <formula>NOT(ISERROR(SEARCH("a"")),HYPERLINK(""http://evil"",""x",A1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
+    title: 'Contains Text with a number as text',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: 'A1:A2',
+      dxfId: 1,
+      priority: 1,
+      text: 2024,
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1" text="2024">
+        <formula>NOT(ISERROR(SEARCH("2024",A1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
+    title: 'Contains Text in whole columns',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: '$C:$D',
+      dxfId: 1,
+      priority: 1,
+      text: 'x',
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1" text="x">
+        <formula>NOT(ISERROR(SEARCH("x",C1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
   {
     title: 'Colour Scale',
     create() {

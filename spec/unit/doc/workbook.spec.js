@@ -217,6 +217,113 @@ describe('Workbook', () => {
     expect(wb.getWorksheet(1) === sheet).to.equal(true)
   })
 
+  it('puts a new sheet last, also if it gets the id of a removed one', () => {
+    const wb = new Excel.Workbook()
+    ;['a', 'b', 'c'].forEach((name) => wb.addWorksheet(name))
+    expect(wb.getWorksheet().name).to.equal('a')
+    wb.removeWorksheet('a')
+    expect(wb.addWorksheet('d').id).to.equal(1)
+    expect(wb.worksheets.map(({ name }) => name)).to.deep.equal(['b', 'c', 'd'])
+  })
+
+  it('keeps a new sheet that has the id of a removed one', () => {
+    const wb = new Excel.Workbook()
+    const ws = wb.addWorksheet('a')
+    ws.destroy()
+    wb.addWorksheet('b')
+    ws.destroy()
+    expect(wb.worksheets.map(({ name }) => name)).to.deep.equal(['b'])
+  })
+
+  it('leaves out worksheets without a usable id in a model', () => {
+    const wb = new Excel.Workbook()
+    const sheet = wb.addWorksheet('a').model
+    const ids = [undefined, null, '', 'x', -1, 1.5, Infinity]
+    wb.model = {
+      ...wb.model,
+      worksheets: [sheet, ...ids.map((id) => ({ ...sheet, id }))],
+    }
+    expect(wb.worksheets.map(({ id }) => id)).to.deep.equal([1])
+  })
+
+  describe('sheet names', () => {
+    it('can change in case only, or to the same shortened name', () => {
+      const ws = new Excel.Workbook().addWorksheet('abc')
+      ws.name = 'ABC'
+      expect(ws.name).to.equal('ABC')
+      ws.name = 'x'.repeat(40)
+      ws.name = 'x'.repeat(40)
+      expect(ws.name).to.equal('x'.repeat(31))
+      ;["'", '\u{1f600}'].forEach((end) => {
+        ws.name = `${'x'.repeat(30)}${end}x`
+        expect(ws.name).to.equal('x'.repeat(30))
+      })
+    })
+
+    it('has a default that is free', () => {
+      const wb = new Excel.Workbook()
+      wb.addWorksheet('Sheet2')
+      expect(wb.addWorksheet().name).to.equal('sheet3')
+      expect(wb.addWorksheet().name).to.equal('sheet4')
+    })
+
+    it('moves with the names of the cells', () => {
+      const wb = new Excel.Workbook()
+      const [a, b] = ['a', 'b'].map((name) => wb.addWorksheet(name))
+      a.getCell('A1').name = 'both'
+      b.getCell('B2').name = 'both'
+      b.getCell('C3').name = 'one'
+
+      b.name = 'new b'
+      expect(b.getCell('B2').names).to.deep.equal(['both'])
+      expect(wb.definedNames.model).to.deep.equal([
+        { name: 'both', ranges: ['a!$A$1', "'new b'!$B$2"] },
+        { name: 'one', ranges: ["'new b'!$C$3"] },
+      ])
+
+      // Another sheet can take over the name and its cells
+      b.name = 'A1'
+      a.name = 'x'
+      wb.removeWorksheet('A1')
+      wb.addWorksheet('A1')
+      expect(wb.definedNames.getRanges('both').ranges).to.deep.equal([
+        "'A1'!$B$2",
+        'x!$A$1',
+      ])
+    })
+
+    it('moves with names that spell it in another case', () => {
+      const wb = new Excel.Workbook()
+      const ws = wb.addWorksheet('Data')
+      wb.definedNames.add('data!A1', 'x')
+      wb.definedNames.add('DATA!A2', 'x')
+      wb.definedNames.add('data!B:B', 'big')
+      ws.name = 'New'
+      expect(wb.definedNames.model).to.deep.equal([
+        { name: 'x', ranges: ['New!$A$1:$A$2'] },
+        { name: 'big', ranges: ['New!$B$1:$B$1048576'] },
+      ])
+    })
+
+    it('leaves the names to a new sheet if a removed one gets another', () => {
+      const wb = new Excel.Workbook()
+      const removed = wb.addWorksheet('a')
+      wb.removeWorksheet('a')
+      wb.addWorksheet('a').getCell('A1').name = 'x'
+      removed.name = 'b'
+      expect(removed.name).to.equal('b')
+      expect(wb.definedNames.getRanges('x').ranges).to.deep.equal(['a!$A$1'])
+    })
+
+    it('must be text in a model too', () => {
+      const wb = new Excel.Workbook()
+      const sheet = wb.addWorksheet('a').model
+      expect(() => {
+        wb.model = { ...wb.model, worksheets: [{ ...sheet, name: 2024 }] }
+      }).to.throw('The name has to be a string.')
+    })
+  })
+
   describe('duplicateRows', () => {
     it('inserts duplicates', () => {
       const wb = new Excel.Workbook()

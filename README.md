@@ -589,6 +589,7 @@ worksheet.pageSetup.printTitlesColumn = 'A:C'
 | showRowColHeaders  | false          | Whether to show the row numbers and column letters                                                                                                                                                 |
 | showGridLines      | false          | Whether to show grid lines                                                                                                                                                                         |
 | firstPageNumber    |                | Which number to use for the first page                                                                                                                                                             |
+| useFirstPageNumber |                | If `false`, a firstPageNumber of 1 isn't used, as in a file without a number. Set it to `true` to start such a sheet at 1                                                                          |
 | horizontalCentered | false          | Whether to center the sheet data horizontally                                                                                                                                                      |
 | verticalCentered   | false          | Whether to center the sheet data vertically                                                                                                                                                        |
 
@@ -1487,13 +1488,13 @@ style property.
 The following table defines the properties supported within each table
 column.
 
-| Column Property   | Description                                     | Required | Default Value |
-| ----------------- | ----------------------------------------------- | -------- | ------------- |
-| name              | The name of the column, also used in the header | Y        |               |
-| filterButton      | Switches the filter control in the header       | N        | false         |
-| totalsRowLabel    | Label to describe the totals row (first column) | N        | 'Total'       |
-| totalsRowFunction | Name of the totals function                     | N        | 'none'        |
-| totalsRowFormula  | Optional formula for custom functions           | N        |               |
+| Column Property   | Description                                     | Required | Default Value                                 |
+| ----------------- | ----------------------------------------------- | -------- | --------------------------------------------- |
+| name              | The name of the column, also used in the header | Y        |                                               |
+| filterButton      | Switches the filter control in the header       | N        | false                                         |
+| totalsRowLabel    | Label to describe the totals row (first column) | N        | 'Total', if the column has no totals function |
+| totalsRowFunction | Name of the totals function                     | N        | 'none'                                        |
+| totalsRowFormula  | Optional formula for custom functions           | N        |                                               |
 
 ### Totals Functions[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2059,9 +2060,10 @@ If priority values are not specified for a given rule, ExcelJS will assign them
 in ascending order.
 
 Note: at present, only a subset of conditional formatting rules are supported.
-Specifically, only the formatting rules that do not require XML rendering
-inside an &lt;extLst&gt; element. This means that datasets and three specific
-icon sets (3Triangles, 3Stars, 5Boxes) are not supported.
+The streaming writer also leaves out everything that requires XML rendering
+inside an &lt;extLst&gt; element: custom icon sets, three specific icon sets
+(3Triangles, 3Stars, 5Boxes) and some properties of data bars, such as a solid
+fill.
 
 ```javascript
 // add a checkerboard pattern to A1:E7 based on row + col being even or odd
@@ -2095,6 +2097,12 @@ worksheet.addConditionalFormatting({
 | iconSet      | Adds one of a range of icons to cells based on value                                  |
 | containsText | Applies formatting based on whether cell a specific text                              |
 | timePeriod   | Applies formatting based on whether cell datetime value lies within a specified range |
+
+Rules of the types beginsWith, endsWith, notContainsText, duplicateValues and uniqueValues in a file are kept as they are.
+
+A containsText or timePeriod rule from a file has its formula in `formulae`. After a change of `text` or `timePeriod`, delete `formulae` to get a new one.
+
+A rule with `stopIfTrue: true` keeps the rules with a lower priority from being applied to a cell that it matches.
 
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2137,12 +2145,14 @@ worksheet.addConditionalFormatting({
 
 ### Above Average[⬆](#contents)<!-- Link generated with jump2header -->
 
-| Field        | Optional | Default      | Description                                              |
-| ------------ | -------- | ------------ | -------------------------------------------------------- |
-| type         |          |              | 'aboveAverage'                                           |
-| priority     | Y        | &lt;auto&gt; | determines priority ordering of styles                   |
-| aboveAverage | Y        | false        | if true, the rank field is a percentage, not an absolute |
-| style        |          |              | style structure to apply if the comparison returns true  |
+| Field        | Optional | Default      | Description                                                                    |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------ |
+| type         |          |              | 'aboveAverage'                                                                 |
+| priority     | Y        | &lt;auto&gt; | determines priority ordering of styles                                         |
+| aboveAverage | Y        | true         | if false, cells below the average match instead of those above it              |
+| equalAverage | Y        | false        | if true, cells that are equal to the average match too                         |
+| stdDev       | Y        |              | number of standard deviations that a cell has to be above or below the average |
+| style        |          |              | style structure to apply if the comparison returns true                        |
 
 ### Color Scale[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2294,6 +2304,10 @@ Note: As of this version, adjusting or transforming the image is not supported a
 The Workbook.addImage function supports adding images by filename or by Buffer.
 Note that in both cases, the extension must be specified.
 Valid extension values include 'jpeg', 'png', 'gif'.
+An extension with characters other than letters, digits and `_ . + -` throws an error.
+
+A filename is opened as it is given, from any folder the process can read.
+If a part of it comes from a user, check first that it stays in the folder you expect.
 
 ```javascript
 // add image to workbook by filename
@@ -2547,6 +2561,7 @@ const worksheet = await workbook.csv.readFile(filename, options)
 ```
 
 The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
+With `parserOptions.headers`, the values of a row are in the order of the headers. With `headers: true`, the first line has the headers and isn't added to the worksheet.
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
 Please refer to the fast-csv README.md for details.
 
@@ -2623,6 +2638,26 @@ await workbook.csv.writeFile(filename, options)
 const buffer = await workbook.csv.writeBuffer()
 ```
 
+A CSV file can't say that a value is text: a spreadsheet program runs one that starts with `=`, `+`, `-` or `@` as a formula.
+ExcelJS writes strings as they are. If they come from people you don't trust, write an XLSX file, where a string stays a string,
+or put an apostrophe before everything that could start a formula, also after a quote, a line break or a usual separator:
+
+```javascript
+const options = {
+  formatterOptions: {
+    transform: (row) =>
+      row.map((value) =>
+        typeof value === 'string'
+          ? value.replace(/(?<=^|[",;|\t\r\n])(?=[=+\-@＝＋－＠])/g, "'")
+          : value,
+      ),
+  },
+}
+await workbook.csv.writeFile(filename, options)
+```
+
+No such change is safe in every program, for example one that also splits at spaces, see OWASP's page on [CSV injection](https://owasp.org/www-community/attacks/CSV_Injection).
+
 The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
 Please refer to the fast-csv README.md for details.
@@ -2665,7 +2700,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to.                                                                                                                          |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to.                                                                                     |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`.                                                                                                        |
-| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`.                                                           |
+| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Conditional formats keep their styles either way. Default is `false`.         |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object
