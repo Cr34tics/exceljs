@@ -114,6 +114,12 @@ describe('Round trips', () => {
       'A1:B2&&C3:D4',
     ])
     expect(await areas(' && ')).to.deep.equal([undefined, undefined])
+
+    const buffer = await write((workbook) => {
+      const { pageSetup } = workbook.addWorksheet('S')
+      Object.assign(pageSetup, { printTitlesRow: ' ', printTitlesColumn: 'a' })
+    })
+    expect(read(buffer, WORKBOOK)).to.contain('>&apos;S&apos;!$A:$A<')
   })
 
   describe('sheets of a file', () => {
@@ -199,6 +205,94 @@ describe('Round trips', () => {
     })
   })
 
+  it('reads true and false for 1 and 0, as LibreOffice writes them', async () => {
+    const saved = await write((workbook) => {
+      workbook.properties.date1904 = true
+      const worksheet = workbook.addWorksheet('S', {
+        pageSetup: {
+          blackAndWhite: true,
+          draft: true,
+          usePrinterDefaults: true,
+          firstPageNumber: 2,
+          fitToPage: true,
+          showRowColHeaders: true,
+          showGridLines: true,
+          horizontalCentered: true,
+          verticalCentered: true,
+        },
+        views: [
+          {
+            rightToLeft: true,
+            showRuler: false,
+            showRowColHeaders: false,
+            showGridLines: false,
+          },
+        ],
+      })
+      worksheet.getCell('A1').value = new Date(Date.UTC(2024, 0, 2))
+      worksheet.getCell('A1').protection = { locked: false, hidden: true }
+      worksheet.sheetProtection = {
+        sheet: true,
+        objects: false,
+        scenarios: false,
+        selectLockedCells: false,
+        selectUnlockedCells: false,
+        formatCells: true,
+        sort: true,
+      }
+      worksheet.addTable({
+        name: 'T',
+        ref: 'C1',
+        style: {
+          showFirstColumn: true,
+          showLastColumn: true,
+          showRowStripes: true,
+          showColumnStripes: true,
+        },
+        columns: [{ name: 'x', filterButton: true }, { name: 'y' }],
+        rows: [],
+      })
+    })
+
+    const names =
+      'date1904|blackAndWhite|draft|useFirstPageNumber|usePrinterDefaults|fitToPage|headings|gridLines|\\w+Centered|rightToLeft|show\\w+|locked|hidden|hiddenButton|sheet|objects|scenarios|select\\w+|formatCells|sort'
+    let count = 0
+    const parts = Object.entries(unzipSync(saved)).map(([name, data]) => [
+      name,
+      name.endsWith('.xml')
+        ? strToU8(
+            strFromU8(data).replace(
+              new RegExp(` (${names})="([01])"`, 'g'),
+              (match, attribute, value) => {
+                count++
+                return ` ${attribute}="${value === '1'}"`
+              },
+            ),
+          )
+        : data,
+    ])
+    expect(count).to.equal(29)
+
+    const model = async (buffer) => {
+      const { properties, worksheets } = await load(buffer)
+      const [worksheet] = worksheets
+      const { pageSetup, sheetProtection, views } = worksheet
+      const { style, value } = worksheet.getCell('A1')
+      return {
+        properties,
+        pageSetup,
+        sheetProtection,
+        views,
+        style,
+        value,
+        table: worksheet.getTable('T').model,
+      }
+    }
+    expect(await model(zipSync(Object.fromEntries(parts)))).to.deep.equal(
+      await model(saved),
+    )
+  })
+
   describe('tables', () => {
     const addTable = (workbook, options) =>
       workbook.addWorksheet('S').addTable({
@@ -218,6 +312,40 @@ describe('Round trips', () => {
       expect(read(await workbook.xlsx.writeBuffer(), TABLE)).to.contain(
         'headerRowCount="1"',
       )
+    })
+
+    it('keeps the filter buttons that Excel leaves out of the file', async () => {
+      const buffer = patch(
+        await write((workbook) =>
+          addTable(workbook, {
+            columns: ['x', 'y', 'z'].map((name) => ({ name })),
+          }),
+        ),
+        TABLE,
+        /<filterColumn.*(?=<\/autoFilter>)/,
+        '<filterColumn colId="2" hiddenButton="1"/><filterColumn colId="1"><filters><filter val="1"/></filters></filterColumn>',
+      )
+      const buttons = async (bytes) =>
+        (await load(bytes)).worksheets[0]
+          .getTable('Sales')
+          .model.columns.map(({ filterButton }) => filterButton)
+      expect(await buttons(buffer)).to.deep.equal([true, true, false])
+      const saved = await (await load(buffer)).xlsx.writeBuffer()
+      expect(await buttons(saved)).to.deep.equal([true, true, false])
+    })
+
+    it('can have no style, as those of LibreOffice', async () => {
+      const buffer = patch(
+        await write((workbook) => addTable(workbook)),
+        TABLE,
+        /<tableStyleInfo[^>]*>/,
+        '',
+      )
+      const workbook = await load(buffer)
+      const table = workbook.worksheets[0].getTable('Sales')
+      expect(table.theme).to.be.undefined()
+      const saved = await load(await workbook.xlsx.writeBuffer())
+      expect(saved.worksheets[0].getTable('Sales').theme).to.equal(null)
     })
 
     it('has a filter only with a header row', async () => {
@@ -535,7 +663,7 @@ describe('Round trips', () => {
 
     it('settles for the output of the process', async () => {
       const code = `
-        const { csv } = new (require('./excel.js').Workbook)()
+        const { csv } = new (require('./spec/utils/verquire')('exceljs').Workbook)()
         csv.workbook.addWorksheet('S').addRow([1])
         csv.write(process.stdout).then(() => console.error('done'))
       `
@@ -544,6 +672,24 @@ describe('Round trips', () => {
         code,
       ])
       expect([stdout, stderr.trim()]).to.deep.equal(['1', 'done'])
+    })
+
+    it('rejects a stream that has ended', async () => {
+      const { csv } = new ExcelJS.Workbook()
+      csv.workbook.addWorksheet('S').addRow([1])
+      const target = new PassThrough()
+      await csv.write(target)
+      const error = await errorOf(csv.write(target))
+      expect(error.message).to.contain('has ended')
+      expect(`${target.read()}`).to.equal('1')
+    })
+
+    it('takes no built-in member of an object for a value', async () => {
+      const worksheet = await new ExcelJS.Workbook().csv.read(
+        Readable.from(['__proto__,b\n1,2\n']),
+        { parserOptions: { headers: true } },
+      )
+      expect(worksheet.getRow(1).values).to.deep.equal([, , 2])
     })
 
     it('takes the headers of the parser', async () => {
@@ -565,6 +711,46 @@ describe('Round trips', () => {
         [, 'x', 2],
       ])
     })
+  })
+
+  it('closes the file if writing fails', async () => {
+    const { createWriteStream } = fs
+    const files = []
+    fs.createWriteStream = (...args) => {
+      files.push(createWriteStream(...args))
+      return files.at(-1)
+    }
+    try {
+      const filename = './spec/out/round-trips-failed'
+      const workbook = new ExcelJS.Workbook()
+      workbook.addWorksheet('S').addRow([1])
+      const map = () => {
+        throw new Error('no')
+      }
+      const errors = [await errorOf(workbook.csv.writeFile(filename, { map }))]
+
+      const image = { filename: './missing.png', extension: 'png' }
+      workbook.addImage(image)
+      errors.push(await errorOf(workbook.xlsx.writeFile(filename)))
+
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ filename })
+      writer.addImage(image)
+      writer.addWorksheet('S').addRow([1])
+      errors.push(await errorOf(writer.commit()))
+
+      expect(errors.map(({ code, message }) => code || message)).to.deep.equal([
+        'no',
+        'ENOENT',
+        'ENOENT',
+      ])
+      expect(files.map(({ destroyed }) => destroyed)).to.deep.equal([
+        true,
+        true,
+        true,
+      ])
+    } finally {
+      fs.createWriteStream = createWriteStream
+    }
   })
 
   describe('streaming writer', () => {
