@@ -57,12 +57,26 @@ describe('Anchor', () => {
     expect(read(2, 1)).to.deep.equal([2.5, 1.5, null, 0])
     expect(read(1e9, 1e9)).to.deep.equal([1e9 + 0.5, 1e9 + 0.5, null, 0])
   })
-  it('should take the default size for a column or row of size 0', () => {
+  it('should create the columns and rows where a program places an image', () => {
+    const place = (range) => {
+      const worksheet = new Excel.Workbook().addWorksheet('S')
+      worksheet.addImage(0, range)
+      const { columns } = worksheet
+      // rows that are added later go below the image
+      return [columns && columns.length, worksheet.addRow(['x']).number]
+    }
+    const ext = { width: 9, height: 9 }
+    expect(place('A1:C4')).to.deep.equal([4, 6])
+    expect(place({ tl: { col: 1.5, row: 2.5 }, ext })).to.deep.equal([2, 4])
+    expect(place({ tl: { col: 1e9, row: 1e9 }, ext })).to.deep.equal([null, 1])
+  })
+  it('should have no offset in a column or row of size 0', () => {
     const worksheet = createSheetMock()
     worksheet.getColumn(1).width = 0
     worksheet.getRow(1).height = 0
     const anchor = new Anchor(worksheet, { col: 0.5, row: 0.5 })
-    expect([anchor.col, anchor.row]).to.deep.equal([0.5, 0.5])
+    expect([anchor.nativeColOff, anchor.nativeRowOff]).to.deep.equal([0, 0])
+    expect([anchor.col, anchor.row]).to.deep.equal([0, 0])
   })
   describe('resize worksheet`s cells', () => {
     const context = this

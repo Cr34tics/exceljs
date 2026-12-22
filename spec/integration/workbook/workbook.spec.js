@@ -278,8 +278,11 @@ describe('Workbook', () => {
         expect(await save(several)).to.deep.equal(["'a'!$A$1:$B$2,'a'!$D$1"])
 
         // how exceljs used to write them
-        const old = await load(area("'a'!$A1:$B2") + area("'a'!$$D$1:$$E$2"))
-        expect(old.worksheets[0].pageSetup.printArea).to.equal('A1:B2&&D1:E2')
+        const areas = ["'a'!$A1:$B2", "'a'!$$D$1:$$E$2", "'a'!$G1:$ H2"]
+        const old = await load(areas.map((range) => area(range)).join(''))
+        expect(old.worksheets[0].pageSetup.printArea).to.equal(
+          'A1:B2&&D1:E2&&G1:H2',
+        )
 
         const titles = await load(
           area("'a'!$$A:$$B,'a'!$$1:$$2").replace('Area', 'Titles'),

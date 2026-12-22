@@ -250,6 +250,16 @@ describe('Row', () => {
     expect(count).to.equal(7)
   })
 
+  it('iterates over a cell that is added next to the current one', () => {
+    const row = createSheetMock().getRow(1)
+    row.values = ['a', undefined, undefined, 'd']
+    row.eachCell((cell, colNumber) => {
+      const next = row.getCell(colNumber + 1)
+      if (!next.value) next.value = cell.value
+    })
+    expect(row.values).to.deep.equal([, 'a', 'a', 'a', 'd', 'd'])
+  })
+
   it('builds a model', () => {
     const sheet = createSheetMock()
     const row1 = sheet.getRow(1)
