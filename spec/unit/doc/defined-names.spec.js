@@ -139,6 +139,7 @@ describe('DefinedNames', () => {
     dn.model = [
       { name: 'eq', ranges: ['"="'] },
       { name: 'ref', ranges: ['#REF!'] },
+      { name: 'lower', ranges: ['Sheet3!$a$1:$b$200000'] },
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ]
@@ -147,5 +148,71 @@ describe('DefinedNames', () => {
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ])
+  })
+
+  describe('with a range of more than 100,000 cells', () => {
+    let dn
+    beforeEach(() => {
+      dn = new DefinedNames()
+      dn.model = [{ name: 'big', ranges: ['s!$B$2:$D$1048576'] }]
+    })
+
+    const expectRanges = (...ranges) => {
+      expect(dn.getRanges('big')).to.deep.equal({ name: 'big', ranges })
+    }
+
+    it('names each of its cells', () => {
+      expect(dn.getNames('s!B2')).to.deep.equal(['big'])
+      expect(dn.getNames('s!D1048576')).to.deep.equal(['big'])
+      expect(dn.getNames('s!E500')).to.deep.equal([])
+      expect(dn.getNames('other!C500')).to.deep.equal([])
+    })
+
+    it('adds and removes one cell', () => {
+      dn.remove('s!C500', 'big')
+      expect(dn.getNames('s!C500')).to.deep.equal([])
+      expectRanges(
+        's!$B$2:$D$499',
+        's!$B$500',
+        's!$D$500',
+        's!$B$501:$D$1048576',
+      )
+
+      dn.add('s!C500', 'big')
+      dn.add('s!C500', 'big')
+      expectRanges('s!$B$2:$D$1048576')
+
+      dn.add('s!B1:D1', 'big')
+      dn.add('s!F1', 'big')
+      expectRanges('s!$B$1:$D$1048576', 's!$F$1')
+    })
+
+    it('splices', () => {
+      dn.spliceRows('other', 1, 1, 0)
+      dn.spliceColumns('other', 1, 1, 0)
+      expectRanges('s!$B$2:$D$1048576')
+
+      // it can't go on after the last row
+      dn.spliceRows('s', 1, 0, 1)
+      expectRanges('s!$B$3:$D$1048576')
+      dn.spliceRows('s', 2, 3, 1)
+      expectRanges('s!$B$3:$D$1048574')
+      dn.spliceColumns('s', 1, 1, 0)
+      expectRanges('s!$A$3:$C$1048574')
+
+      // as in a small range, inserted cells don't have the name
+      dn.spliceRows('s', 5, 1, 2)
+      expectRanges('s!$A$3:$C$4', 's!$A$7:$C$1048575')
+      dn.spliceColumns('s', 2, 0, 1)
+      expectRanges(
+        's!$A$3:$A$4',
+        's!$C$3:$D$4',
+        's!$A$7:$A$1048575',
+        's!$C$7:$D$1048575',
+      )
+
+      dn.spliceColumns('s', 1, 4, 0)
+      expectRanges()
+    })
   })
 })

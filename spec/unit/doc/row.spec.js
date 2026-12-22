@@ -293,6 +293,17 @@ describe('Row', () => {
     const row2 = sheet.getRow(2)
     expect(row2.model).to.be.null()
 
+    // properties that a row can have without cells
+    ;[
+      ['hidden', true],
+      ['outlineLevel', 1],
+      ['font', { bold: true }],
+    ].forEach(([name, value], index) => {
+      const row = sheet.getRow(4 + index)
+      row[name] = value
+      expect(row.model).to.deep.include({ number: 4 + index, cells: [] })
+    })
+
     const row3 = sheet.getRow(3)
     row3.getCell(1).value = 5
     row3.outlineLevel = 1

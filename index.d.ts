@@ -1886,6 +1886,7 @@ export interface DefinedNames {
   removeEx(location: string | Location, name: string): void
   removeAllNames(location: string | Location): void
 
+  // leaves out ranges of more than 100,000 cells in a file, see getRanges()
   forEach(callback: (name: string, cell: Cell) => void): void
 
   // get all the names of a cell

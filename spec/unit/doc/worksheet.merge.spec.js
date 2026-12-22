@@ -245,4 +245,113 @@ describe('Worksheet', () => {
       expect(nMergeVals).to.deep.equal(3)
     })
   })
+
+  // its cells are not created, but they act as if they were there
+  describe('Merge of more than 100,000 cells', () => {
+    let ws
+    beforeEach(() => {
+      ws = new Excel.Workbook().addWorksheet('blort')
+      ws.getCell('B2').value = 'B2'
+      ws.getCell('C3').value = 'C3'
+      ws.getCell('D4').value = 'D4'
+      ws.mergeCellsWithoutStyle('B2:C1048576')
+    })
+
+    it('has the cells that are there and those created later', () => {
+      expect(ws.rowCount).to.equal(4)
+      expect(ws.getCell('C3').value).to.equal('B2')
+      expect(ws.getCell('C500').type).to.equal(Excel.ValueType.Merge)
+      expect(ws.getCell('C500').master).to.equal(ws.getCell('B2'))
+      expect(ws.getCell('D500').isMerged).to.be.false()
+
+      ws.getCell('C501').value = 'new'
+      expect(ws.getCell('B2').value).to.equal('new')
+
+      // also without any other cell
+      ws.mergeCellsWithoutStyle('F1:G1048576')
+      expect(ws.getCell('F1').isMerged).to.be.true()
+    })
+
+    it('unmerges from a cell that is not there', () => {
+      ws.unMergeCells('C500')
+
+      expect(ws.hasMerges).to.be.false()
+      ;['B2', 'C3', 'C500'].forEach((address) => {
+        expect(ws.getCell(address).isMerged).to.be.false()
+      })
+      ws.mergeCells('C500:D501')
+      expect(ws.model.merges).to.deep.equal(['C500:D501'])
+    })
+
+    it('does not allow overlapping merges', () => {
+      expect(() => {
+        ws.mergeCells('C500:D501')
+      }).to.throw('Cannot merge already merged cells')
+    })
+
+    it('moves with rows and columns', () => {
+      const expectMerge = (range, d4) => {
+        expect(ws.model.merges).to.deep.equal([range])
+        const master = ws.getCell(range.split(':')[0])
+        expect(master.value).to.equal('B2')
+        expect(ws.getCell(d4).value).to.equal('D4')
+        // the cell to the left of D4 is always in it
+        const { row, col } = ws.getCell(d4)
+        expect(ws.getCell(row, col - 1).master).to.equal(master)
+        expect(ws.getCell(50, col - 1).master).to.equal(master)
+      }
+
+      expectMerge('B2:C1048576', 'D4')
+      // it can't go on after the last row
+      ws.insertRow(1, ['a', 'b', 'c'])
+      expectMerge('B3:C1048576', 'D5')
+      ws.spliceRows(1, 2)
+      expectMerge('B1:C1048574', 'D3')
+      // it grows and shrinks with the rows and columns in it
+      ws.insertRow(2, ['a', 'b', 'c'])
+      expectMerge('B1:C1048575', 'D4')
+      ws.spliceRows(2, 1)
+      expectMerge('B1:C1048574', 'D3')
+      ws.spliceColumns(3, 0, ['a'], ['b'])
+      expectMerge('B1:E1048574', 'F3')
+      ws.spliceColumns(1, 1)
+      expectMerge('A1:D1048574', 'E3')
+
+      ws.spliceColumns(1, 4)
+      expect(ws.hasMerges).to.be.false()
+      expect(ws.getCell('A3').value).to.equal('D4')
+    })
+
+    it('keeps its value and those of a row in it that gets values', () => {
+      ws.getRow(3).values = [1, 2, 3]
+      ws.addRow([4, 5, 6])
+      ws.insertRow(4, [7, 8, 9])
+      ws.spliceRows(1, 1)
+
+      expect(ws.model.merges).to.deep.equal(['B1:C1048575'])
+      expect(ws.getCell('B1').value).to.equal('B2')
+      expect(ws.getCell('B2').value).to.equal(2)
+      expect(ws.getCell('C3').value).to.equal(9)
+      expect(ws.getCell('C4').value).to.equal('B2')
+      expect(ws.getCell('C5').value).to.equal(6)
+
+      ws.getRow(1).values = [1, 2, 3]
+      expect(ws.getCell('B1').value).to.equal(2)
+      expect(ws.getCell('B1').isMerged).to.be.true()
+    })
+
+    it('duplicates a row that is not there', () => {
+      ws.duplicateRow(500, 2, true)
+
+      expect(ws.model.merges).to.deep.equal(['B2:C1048576'])
+      expect(ws.getCell('B502').value).to.equal('B2')
+    })
+
+    it('is gone when the worksheet gets another model', () => {
+      ws.model = new Excel.Workbook().addWorksheet('other').model
+
+      expect(ws.hasMerges).to.be.false()
+      expect(ws.getCell('C3').isMerged).to.be.false()
+    })
+  })
 })

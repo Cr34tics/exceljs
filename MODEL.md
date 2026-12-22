@@ -111,6 +111,8 @@ The workbook and its components define a simple JavaScript Object model which ca
 }
 ```
 
+A merge of more than 100,000 cells in a file does not create its cells. The rows have only the cells that are in the file or have been used since; the range is in `merges`.
+
 ### Number Cell Model
 
 ```javascript

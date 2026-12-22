@@ -147,6 +147,50 @@ const expectations = [
     `,
     tests: ['render', 'parse'],
   },
+  {
+    title: 'more than 100,000 cells',
+    create: () => new DataValidationsXform(),
+    preparedModel: {
+      A1: { type: 'whole', operator: 'between', formulae: [5, 10] },
+      'B2:B1048576': { type: 'whole', operator: 'between', formulae: [5, 10] },
+    },
+    get parsedModel() {
+      return this.preparedModel
+    },
+    xml: `
+      <dataValidations count="2">
+        <dataValidation type="whole" sqref="A1">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+        <dataValidation type="whole" sqref="B2:B1048576">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+      </dataValidations>
+    `,
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
+    title: 'last column',
+    create: () => new DataValidationsXform(),
+    preparedModel: {
+      XFC1: { type: 'whole', operator: 'between', formulae: [5, 10] },
+      XFD1: { type: 'whole', operator: 'between', formulae: [5, 10] },
+    },
+    get parsedModel() {
+      return this.preparedModel
+    },
+    xml: `
+      <dataValidations count="1">
+        <dataValidation type="whole" sqref="XFC1:XFD1">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+      </dataValidations>
+    `,
+    tests: ['render', 'renderIn', 'parse'],
+  },
 ]
 
 describe('DataValidationsXform', () => {
