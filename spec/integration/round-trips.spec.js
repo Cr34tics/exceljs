@@ -152,6 +152,9 @@ describe('Round trips', () => {
     )
     expect(await reload({ firstPageNumber: 1 })).to.deep.equal(used(1))
     expect(await reload({ firstPageNumber: 0 })).to.deep.equal(used(0))
+    expect(await reload(landscape, { firstPageNumber: null })).to.deep.equal(
+      null,
+    )
   })
   ;[
     ['the older kind', 'password="CC1A"'],
@@ -170,6 +173,41 @@ describe('Round trips', () => {
       const saved = await (await load(buffer)).xlsx.writeBuffer()
       expect(read(saved, SHEET)).to.contain(protection)
     })
+
+    it(`replaces a password of a sheet with ${title}`, async () => {
+      const old = Object.fromEntries(
+        [...attributes.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [
+          key === 'password' ? 'passwordHash' : key,
+          value,
+        ]),
+      )
+      const fill = (workbook) => {
+        const worksheet = workbook.addWorksheet('S')
+        worksheet.protect('new', { sort: true, spinCount: 1, ...old })
+      }
+      for (const buffer of [await write(fill), await stream(fill)]) {
+        const [xml] = read(buffer, SHEET).match(/<sheetProtection[^>]*>/)
+        expect(xml).to.match(
+          /^<sheetProtection sheet="1" sort="0" algorithmName="SHA-512" hashValue="[^"]{88}" saltValue="[^"]{24}" spinCount="1"\/>$/,
+        )
+      }
+    })
+  })
+
+  it('protects a sheet with the password of another one', async () => {
+    const worksheet = new ExcelJS.Workbook().addWorksheet('S')
+    const protection = {
+      sheet: true,
+      algorithmName: 'SHA-512',
+      hashValue: 'a',
+      saltValue: 'b',
+      spinCount: 5,
+    }
+    await worksheet.protect('', { ...protection })
+    expect(worksheet.sheetProtection).to.deep.equal(protection)
+    // which is of no use without a password
+    await worksheet.protect('', { spinCount: 5 })
+    expect(worksheet.sheetProtection).to.deep.equal({ sheet: true })
   })
   ;[
     ['xlsx.write()', write, []],
@@ -325,6 +363,11 @@ describe('Round trips', () => {
       workbook.removeWorksheet('c')
       expect(await view()).to.equal('/></bookViews>')
       expect(workbook.views).to.deep.equal([{ firstSheet: 1, activeTab: 2 }])
+
+      // no list, so there is nothing to write
+      workbook.views = { activeTab: 0 }
+      const saved = await workbook.xlsx.writeBuffer()
+      expect(read(saved, WORKBOOK)).not.to.contain('bookViews')
     })
 
     it('removes the pivot table of a sheet with the sheet', async () => {

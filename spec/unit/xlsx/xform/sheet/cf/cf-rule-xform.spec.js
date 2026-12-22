@@ -137,6 +137,34 @@ const expectations = [
     },
     tests: ['render', 'parse'],
   },
+  ...[null, '', 0].map((stdDev) => ({
+    title: `Above Average with the stdDev ${JSON.stringify(stdDev)}`,
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: { type: 'aboveAverage', priority: 1, stdDev },
+    xml: '<cfRule type="aboveAverage" priority="1" />',
+    tests: ['render'],
+  })),
+  {
+    title: 'Contains Text without a text',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsBlanks',
+      ref: 'A1:A2',
+      priority: 1,
+      text: null,
+    },
+    xml: `
+      <cfRule type="containsBlanks" priority="1">
+        <formula>LEN(TRIM(A1))=0</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
   {
     // GHSA-j5p2-gcf6-8mc3
     title: 'Contains Text with quotes',

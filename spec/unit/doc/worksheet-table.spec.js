@@ -226,7 +226,6 @@ describe('Worksheet', () => {
       expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,Shown[a])')
 
       table.displayName = undefined
-      table.commit()
       expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,T[a])')
 
       table.name = 'New'
@@ -234,6 +233,46 @@ describe('Worksheet', () => {
       expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,New[a])')
       expect(ws.getTable('New')).to.equal(table)
       expect(ws.getTables().length).to.equal(1)
+
+      table.addRow(['y', 2])
+      table.name = 'Newer'
+      table.commit()
+      expect(ws.getCell('B4').formula).to.equal('SUBTOTAL(109,Newer[a])')
+      expect(ws.getCell('B3').value).to.equal(2)
+    })
+
+    it('keeps the cells that the program changed when it gets a name', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const table = ws.addTable({
+        name: 'T',
+        ref: 'A1',
+        totalsRow: true,
+        columns: [
+          { name: 'Id' },
+          { name: 'a', totalsRowFunction: 'sum', totalsRowResult: 1 },
+          { name: 'b', totalsRowFunction: 'sum' },
+        ],
+        rows: [['x', 1, 2]],
+      })
+      ws.getCell('B2').value = 99
+      ws.getCell('C3').value = 'mine'
+      table.name = 'New'
+      table.commit()
+      expect(ws.getRow(2).values).to.deep.equal([, 'x', 99, 2])
+      expect(ws.getRow(3).values).to.deep.equal([
+        ,
+        'Total',
+        { formula: 'SUBTOTAL(109,New[a])', result: 1 },
+        'mine',
+      ])
+
+      // a copy of the sheet has the table too, but no rows below it
+      const copy = ws.workbook.addWorksheet('copy')
+      copy.model = { ...ws.model, name: 'copy' }
+      const [other] = copy.getTables()
+      other.name = 'Other'
+      other.commit()
+      expect(copy.getCell('B2').value).to.equal(99)
     })
 
     it('has a name that no other table of the sheet has', () => {

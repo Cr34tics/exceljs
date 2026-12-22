@@ -66,9 +66,21 @@ describe('DefinedNameXform', () => {
     // earlier versions put a $ before each part of a print area or title
     ["'a$$ b'!$$A$1:$ B2", ["'a$$ b'!$A$1:$B2"]],
     ['S!$$A:$$B,S!$$1:$$2', ['S!$A:$B', 'S!$1:$2']],
+    ['S!$A:$undefined,S!$1:$2', ['S!$A:$A', 'S!$1:$2']],
+    ['S!$a:$b,S!$$a$1:$B2', ['S!$A:$B', 'S!$A$1:$B2']],
+    // and didn't double the apostrophe of a sheet name
+    ["S!$A$1,'Bob's'!$B$2,T!$C$3", ['S!$A$1', 'T!$C$3']],
+    ["'a'b' c'!$A$1,S!$A$1", ['S!$A$1']],
   ].forEach(([text, ranges]) => {
     it(`reads the ranges of ${text}`, () => {
       expect(parse(text)).to.deep.equal(ranges)
+    })
+  })
+
+  // the end of the print area 'A1:B2&&' in earlier versions, and 'A1:'
+  ;['S!$:$undefined', 'S!$A1:$', 'S!', ''].forEach((text) => {
+    it(`reads no range of '${text}'`, () => {
+      expect(parse(text)).to.deep.equal([])
     })
   })
 
