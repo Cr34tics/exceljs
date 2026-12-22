@@ -104,6 +104,42 @@ const expectations = [
     parsedModel: 'Hello,\nWorld!',
     tests: ['render', 'renderIn', 'parse'],
   },
+  {
+    title: 'no content',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si/>',
+    parsedModel: '',
+    tests: ['parse'],
+  },
+  {
+    title: 'only phonetic',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><rPh sb="0" eb="2"><t>ヤクワリ</t></rPh></si>',
+    parsedModel: '',
+    tests: ['parse'],
+  },
+  {
+    title: 'text and rich text',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>text</t><r><t>a</t></r><r><t>b</t></r><t>text</t></si>',
+    parsedModel: { richText: [{ text: 'a' }, { text: 'b' }] },
+    tests: ['parse'],
+  },
+  {
+    title: 'several texts',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>a</t><t>b</t></si>',
+    parsedModel: 'ab',
+    tests: ['parse'],
+  },
 ]
 
 describe('SharedStringXform', () => {

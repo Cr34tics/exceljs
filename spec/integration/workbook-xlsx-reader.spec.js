@@ -1,9 +1,10 @@
 const fs = require('fs')
 const { Readable } = require('stream')
-const { strToU8 } = require('fflate')
+const zlib = require('zlib')
+const { strFromU8, strToU8 } = require('fflate')
 
 const testutils = require('../utils/index')
-const { rezip } = require('../utils/zip-fixtures')
+const { rezip, zipOfDeflated } = require('../utils/zip-fixtures')
 
 const ExcelJS = verquire('exceljs')
 
@@ -646,19 +647,20 @@ describe('WorkbookReader', () => {
 `),
         }),
       )
-      const texts = (value) =>
-        value.richText ? value.richText.map(({ text }) => text) : value
       const { values } = await streamWorksheet(buffer)
-      expect(Object.values(values).map(texts)).to.deep.equal([
+      expect(Object.values(values)).to.deep.equal([
         'abc',
         ' a & b ',
-        ['plain', ' bold'],
+        {
+          richText: [
+            { text: 'plain' },
+            { font: { bold: true }, text: ' bold' },
+          ],
+        },
       ])
       const loaded = await loadWorksheet(buffer)
       Object.keys(values).forEach((address) => {
-        expect(texts(loaded.getCell(address).value)).to.deep.equal(
-          texts(values[address]),
-        )
+        expect(loaded.getCell(address).value).to.deep.equal(values[address])
       })
     })
 
@@ -684,6 +686,155 @@ describe('WorkbookReader', () => {
 `),
       )
       expect(values).to.deep.equal({ A1: '', B1: '', C1: '' })
+    })
+  })
+
+  describe('with strings as other writers store them, streamed', () => {
+    const RUNS = `<r><t xml:space="preserve">a </t></r>
+      <r><rPr><b/><i/><strike/><outline/><shadow/><u val="double"/><vertAlign val="superscript"/><sz val="11"/><color rgb="FFFF0000"/><rFont val="MS Pゴシック"/><family val="3"/><charset val="128"/><scheme val="minor"/></rPr><t>b</t></r>
+      <r><rPr><color theme="1" tint="-0.25"/></rPr><t>c</t></r>
+      <r><rPr><color indexed="8"/></rPr><t>_x000D_</t></r>`
+    const PHONETIC =
+      '<rPh sb="0" eb="2"><t>ヤクワリ</t></rPh><phoneticPr fontId="1"/>'
+    const RICH_TEXT = {
+      richText: [
+        { text: 'a ' },
+        {
+          font: {
+            bold: true,
+            italic: true,
+            strike: true,
+            outline: true,
+            shadow: true,
+            underline: 'double',
+            vertAlign: 'superscript',
+            size: 11,
+            color: { argb: 'FFFF0000' },
+            name: 'MS Pゴシック',
+            family: 3,
+            charset: 128,
+            scheme: 'minor',
+          },
+          text: 'b',
+        },
+        { font: { color: { theme: 1, tint: -0.25 } }, text: 'c' },
+        { font: { color: { indexed: 8 } }, text: '\r' },
+      ],
+    }
+
+    async function loadValues(buffer) {
+      const values = {}
+      const worksheet = await loadWorksheet(buffer)
+      worksheet.eachRow((row) => {
+        row.eachCell((cell) => {
+          values[cell.address] = cell.value
+        })
+      })
+      return values
+    }
+
+    it('should read shared strings as xlsx.load does', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addRow(['a', 'b', 'c', 'd', 'e'])
+      const strings = [
+        RUNS + PHONETIC,
+        `<t>役割</t>${PHONETIC}`,
+        '<t>one_x000D_\ntwo</t>',
+        '<t/>',
+        '',
+      ]
+      const buffer = rezip(
+        Buffer.from(await wb.xlsx.writeBuffer()),
+        (files) => ({
+          ...files,
+          'xl/sharedStrings.xml': strToU8(
+            `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${strings.map((string) => `<si>${string}</si>`).join('')}</sst>`,
+          ),
+        }),
+      )
+      const { values } = await streamWorksheet(buffer)
+      expect(values).to.deep.equal({
+        A1: RICH_TEXT,
+        B1: '役割',
+        C1: 'one\r\ntwo',
+        D1: '',
+        E1: '',
+      })
+      expect(await loadValues(buffer)).to.deep.equal(values)
+    })
+
+    it('should read inline strings as xlsx.load does', async () => {
+      const buffer = await workbookOf(
+        `<sheetData><row r="1"><c r="A1" t="inlineStr"><is>${RUNS}</is></c><c r="B1" t="inlineStr"><is><t>&amp;lt;_x000D_</t></is></c><c r="C1"><v>1</v></c></row></sheetData>`,
+      )
+      const { values } = await streamWorksheet(buffer)
+      expect(values).to.deep.equal({
+        A1: RICH_TEXT,
+        B1: '&lt;_x000D_',
+        C1: 1,
+      })
+      expect(await loadValues(buffer)).to.deep.equal(values)
+    })
+
+    // (xlsx.load loses the cells that follow one)
+    it('should leave the phonetic reading out of inline strings', async () => {
+      const { values } = await streamWorksheet(
+        await workbookOf(
+          `<sheetData><row r="1"><c r="A1" t="inlineStr"><is>${RUNS}${PHONETIC}</is></c><c r="B1" t="inlineStr"><is><t>役割</t>${PHONETIC}</is></c><c r="C1"><v>1</v></c></row></sheetData>`,
+        ),
+      )
+      expect(values).to.deep.equal({ A1: RICH_TEXT, B1: '役割', C1: 1 })
+    })
+  })
+
+  describe('with absolute targets in the workbook rels', () => {
+    it('should give streamed worksheets the ids, names and states xlsx.load does', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('first', { state: 'hidden' })
+      wb.addWorksheet('second')
+      const rels = 'xl/_rels/workbook.xml.rels'
+      const buffer = rezip(
+        Buffer.from(await wb.xlsx.writeBuffer()),
+        (files) => ({
+          ...files,
+          [rels]: strToU8(
+            strFromU8(files[rels]).replaceAll('Target="', 'Target="/xl/'),
+          ),
+        }),
+      )
+      const sheetOf = ({ id, name, state }) => ({ id, name, state })
+      const streamed = []
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+      )) {
+        streamed.push(sheetOf(worksheet))
+      }
+      expect(streamed).to.deep.equal([
+        { id: 1, name: 'first', state: 'hidden' },
+        { id: 2, name: 'second', state: 'visible' },
+      ])
+      const loaded = new ExcelJS.Workbook()
+      await loaded.xlsx.load(buffer)
+      expect(loaded.worksheets.map(sheetOf)).to.deep.equal(streamed)
+    })
+  })
+
+  describe('with a part it does not read that is too long for a string', () => {
+    it('should load', async function () {
+      this.timeout(20000)
+      // 513 MiB of zeros, deflated one MiB at a time
+      const size = 1024 * 1024
+      const deflated = zlib.deflateRawSync(Buffer.alloc(size), {
+        finishFlush: zlib.constants.Z_SYNC_FLUSH,
+      })
+      const end = zlib.deflateRawSync(Buffer.alloc(0))
+      await new ExcelJS.Workbook().xlsx.load(
+        zipOfDeflated(
+          'customXml/item1.bin',
+          Buffer.concat([...Array(513).fill(deflated), end]),
+          513 * size,
+        ),
+      )
     })
   })
 })

@@ -24,6 +24,17 @@ describe('utils', () => {
       expect(utils.xmlEncode('new\x0aline')).to.equal('new\x0aline')
     })
   })
+  describe('relativeToXl', () => {
+    ;[
+      'worksheets/sheet1.xml',
+      '/xl/worksheets/sheet1.xml',
+      ' /xl/worksheets/sheet1.xml',
+    ].forEach((target) => {
+      it(`resolves '${target}'`, () => {
+        expect(utils.relativeToXl(target)).to.equal('worksheets/sheet1.xml')
+      })
+    })
+  })
   describe('isDateFmt', () => {
     ;['yyyy-mm-dd'].forEach((fmt) => {
       it(`'${fmt}' a date`, () => {
