@@ -215,6 +215,29 @@ describe('Cell', () => {
       expect(a1.hyperlink).to.equal('http://www.link.com')
     })
   })
+  ;[
+    [null, ''],
+    [{ richText: [{ text: 'a' }, { text: 'b' }] }, 'ab'],
+    [{ text: 'a', hyperlink: 'http://www.link.com' }, 'a'],
+    [{ formula: '1/0', result: { error: '#DIV/0!' } }, '#DIV/0!'],
+    [{ error: '#N/A' }, '#N/A'],
+  ].forEach(([value, string]) => {
+    it(`gives the text of ${JSON.stringify(value)}, merged or not`, () => {
+      const a1 = sheetMock.getCell('A1')
+      const a2 = sheetMock.getCell('A2')
+      a1.value = value
+      a2.merge(a1)
+      expect(a1.text).to.equal(string)
+      expect(a2.text).to.equal(string)
+    })
+  })
+  it('gives rich text and errors for CSV', () => {
+    const a1 = sheetMock.getCell('A1')
+    a1.value = { richText: [{ text: 'a "' }, { text: 'b"' }] }
+    expect(a1.toCsvString()).to.equal('"a ""b"""')
+    a1.value = { formula: '1/0', result: { error: '#DIV/0!' } }
+    expect(a1.toCsvString()).to.equal('#DIV/0!')
+  })
   it('takes the index of the first shared string', () => {
     const a1 = sheetMock.getCell('A1')
     a1.value = { sharedString: 0 }

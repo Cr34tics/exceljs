@@ -39,6 +39,26 @@ const expectations = [
     xml: '<hyperlink ref="B6" r:id="rId1" location="sheet1!B2"/>',
     tests: ['render', 'renderIn', 'parse'],
   },
+  {
+    title: 'Internal Link with a #',
+    create() {
+      return new HyperlinkXform()
+    },
+    preparedModel: { address: 'B6', rId: 'rId1', target: "#'C# 1'!B2" },
+    xml: '<hyperlink ref="B6" r:id="rId1" location="#&apos;C# 1&apos;!B2"/>',
+    tests: ['render', 'renderIn'],
+  },
+  ...['https://x.y/book.xlsx#sheet1!B2', 'book.xlsx#sheet1!B2'].map(
+    (target) => ({
+      title: `Link to a cell of another workbook: ${target}`,
+      create() {
+        return new HyperlinkXform()
+      },
+      preparedModel: { address: 'B6', rId: 'rId1', target },
+      xml: '<hyperlink ref="B6" r:id="rId1"/>',
+      tests: ['render', 'renderIn'],
+    }),
+  ),
 ]
 
 describe('HyperlinkXform', () => {

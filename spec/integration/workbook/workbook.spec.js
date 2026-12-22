@@ -446,6 +446,15 @@ describe('Workbook', () => {
         })
     })
 
+    it('csv of a formula with an error', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('blort').addRow([
+        { formula: '1/0', result: { error: '#DIV/0!' } },
+        { formula: '1+1', result: 2 },
+      ])
+      expect((await wb.csv.writeBuffer()).toString()).to.equal('#DIV/0!,2')
+    })
+
     it('csv file', function () {
       this.timeout(5000)
 

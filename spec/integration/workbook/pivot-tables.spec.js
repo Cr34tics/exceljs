@@ -140,6 +140,39 @@ describe('Workbook', () => {
       expect(definition).to.include('<sharedItems containsBlank="1" count="3">')
     })
 
+    it('takes the columns from the first header to the last', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const source = workbook.addWorksheet('Sheet1')
+      source.addRows([
+        [null, { richText: [{ text: 'A' }] }, { formula: '"B"', result: 'B' }],
+        [null, 'a', 1, null, 'a remark'],
+        ['another'],
+      ])
+      source.getCell('D1').value = 'C'
+      workbook.addWorksheet('Sheet2').addPivotTable({
+        sourceSheet: source,
+        rows: ['A'],
+        columns: ['B'],
+        values: ['C'],
+        metric: 'sum',
+      })
+      const files = unzipSync(new Uint8Array(await workbook.xlsx.writeBuffer()))
+
+      const [records, definition] = PIVOT_TABLE_FILEPATHS.map((filepath) =>
+        Buffer.from(files[filepath]).toString(),
+      )
+      expect(definition).to.include('<worksheetSource ref="B1:D3"')
+      expect(definition.match(/<cacheField name="[^"]*"/g)).to.deep.equal([
+        '<cacheField name="A"',
+        '<cacheField name="B"',
+        '<cacheField name="C"',
+      ])
+      expect(records.match(/<[xnsm] ?[^>]*>/g)).to.deep.equal([
+        ...['<x v="0" />', '<x v="0" />', '<m />'],
+        ...['<x v="1" />', '<x v="1" />', '<m />'],
+      ])
+    })
+
     it('if pivot table NOT added, then certain xml and rels files are not added', () => {
       const workbook = new ExcelJS.Workbook()
 

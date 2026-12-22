@@ -87,7 +87,7 @@ describe('WorksheetWriter', () => {
       )
     })
 
-    it('stores the location of links to a cell', async () => {
+    it('stores links to a cell as links, without a location', async () => {
       const stream = new PassThrough()
       const written = consumers.buffer(stream)
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
@@ -100,7 +100,7 @@ describe('WorksheetWriter', () => {
       const files = unzipSync(new Uint8Array(await written))
       expect(
         Buffer.from(files['xl/worksheets/sheet1.xml']).toString(),
-      ).to.include('<hyperlink ref="A1" r:id="rId1" location="#blort!B2"/>')
+      ).to.include('<hyperlink ref="A1" r:id="rId1"/>')
     })
 
     it('stores shared string values properly', () => {
