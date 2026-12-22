@@ -285,6 +285,24 @@ describe('Workbook', () => {
       expect(ws2.getTable('T').name).to.equal('T')
     })
 
+    it('notes before the background and tables, as Excel wants them', async () => {
+      const { strFromU8, unzipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getCell('B5').note = 'note'
+      ws.addBackgroundImage(wb.addImage({ base64: 'eA==', extension: 'png' }))
+      ws.addTable({
+        name: 'T',
+        ref: 'D1',
+        columns: [{ name: 'a' }],
+        rows: [[1]],
+      })
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      expect(strFromU8(parts['xl/worksheets/sheet1.xml'])).to.match(
+        /<legacyDrawing [^>]*><picture [^>]*><tableParts /,
+      )
+    })
+
     it('ignores notes that are not on a cell', async () => {
       const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
       const wb = new ExcelJS.Workbook()
