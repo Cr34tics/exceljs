@@ -25,7 +25,7 @@ describe('utils', () => {
     })
   })
   describe('isDateFmt', () => {
-    ;['yyyy-mm-dd'].forEach((fmt) => {
+    ;['yyyy-mm-dd', '"["yyyy'].forEach((fmt) => {
       it(`'${fmt}' a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.true()
       })
@@ -34,6 +34,17 @@ describe('utils', () => {
       it(`'${fmt}' is not a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.false()
       })
+    })
+    it('takes the [ of a format in one pass', () => {
+      // every cell asks: the square of their number took 7 s for 100,000 cells
+      const fmt = '['.repeat(255)
+      for (let i = 0; i < 100000; i++) {
+        utils.isDateFmt(fmt)
+      }
+    })
+    it('takes no format that is longer than Excel allows for a date', () => {
+      expect(utils.isDateFmt(`yyyy"${'x'.repeat(249)}"`)).to.be.true()
+      expect(utils.isDateFmt(`yyyy"${'x'.repeat(250)}"`)).to.be.false()
     })
   })
 
