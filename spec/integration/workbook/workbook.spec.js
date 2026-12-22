@@ -247,6 +247,75 @@ describe('Workbook', () => {
         })
     })
 
+    it('shared and array formulas without ref, and shared array formulas', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('Hello')
+      ws.getCell('B1').value = { formula: 'A1' }
+      ws.getCell('B2').value = { sharedFormula: 'B1', shareType: 'shared' }
+      ws.getCell('F1').value = { formula: 'A1' }
+      ws.getCell('G1').value = { sharedFormula: 'F1' }
+      await wb.xlsx.writeBuffer()
+      // now B1 has a shareType, but no ref
+      ws.getCell('D1').value = ws.getCell('B1').value
+      ws.getCell('E1').value = ws.getCell('B1').value
+      ws.getCell('E2').value = { sharedFormula: 'E1' }
+      ws.fillFormula('F1:F2', 'A1:A2', [1, 2], 'array')
+      ws.getCell('H1').value = { formula: 'A1:A2', shareType: 'array' }
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(await wb.xlsx.writeBuffer())
+      const ws2 = wb2.getWorksheet('Hello')
+      const value = { formula: 'A1', shareType: 'shared' }
+      expect(ws2.getCell('B1').value).to.deep.equal({ ...value, ref: 'B1:B2' })
+      expect(ws2.getCell('D1').value).to.deep.equal({ ...value, ref: 'D1' })
+      expect(ws2.getCell('E1').value).to.deep.equal({ ...value, ref: 'E1:E2' })
+      expect(ws2.getCell('B2').value).to.deep.equal({ sharedFormula: 'B1' })
+      expect(ws2.getCell('E2').formula).to.equal('A2')
+      expect(ws2.getCell('F1').value).to.deep.equal(ws.getCell('F1').value)
+      expect(ws2.getCell('G1').value).to.deep.equal({ formula: 'B1:B2' })
+      expect(ws.getCell('G1').value).to.deep.equal({ sharedFormula: 'F1' })
+      expect(ws2.getCell('H1').value.ref).to.equal('H1')
+    })
+
+    it('saves what changed since the last time', async () => {
+      const date = new Date(Date.UTC(2026, 0, 1))
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('Hello')
+      const shared = wb.addWorksheet('Shared')
+      wb.properties.date1904 = true
+      ws.getCell('A1').value = 1
+      ws.getCell('A1').font = { bold: true }
+      ws.getCell('A2').value = date
+      ws.getCell('A3').value = { formula: 'A2', result: date }
+      shared.getCell('A4').value = { formula: 'A2', ref: 'A4:A5' }
+      shared.getCell('A5').value = { sharedFormula: 'A4' }
+      shared.getCell('B4').value = { formula: 'A2', shareType: 'array' }
+      shared.getCell('B5').value = { sharedFormula: 'B4' }
+      await wb.xlsx.writeBuffer()
+      wb.properties.date1904 = false
+      ws.getCell('A1').style = {}
+      ws.getCell('B1').font = { italic: true }
+      // one style object, but only the dates have a date format
+      const style = { font: { bold: true } }
+      Object.assign(ws.getCell('C1'), { value: 1, style })
+      Object.assign(ws.getCell('C2'), { value: date, style })
+      Object.assign(ws.getCell('C3'), { value: 1, style })
+      shared.model = JSON.parse(JSON.stringify(shared.model))
+      shared.getCell('B4').value = { formula: 'A1' }
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(await wb.xlsx.writeBuffer())
+      const ws2 = wb2.getWorksheet('Hello')
+      expect(ws2.getCell('A1').style).to.deep.equal({})
+      expect(ws2.getCell('A2').value).to.deep.equal(date)
+      expect(ws2.getCell('A3').result).to.deep.equal(date)
+      expect(ws2.getCell('C2').value).to.deep.equal(date)
+      expect(ws2.getCell('C3').value).to.equal(1)
+      const shared2 = wb2.getWorksheet('Shared')
+      expect(shared2.getCell('A5').formula).to.equal('A3')
+      expect(shared2.getCell('B5').formula).to.equal('A2')
+    })
+
     it('shared formula', () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('Hello')
