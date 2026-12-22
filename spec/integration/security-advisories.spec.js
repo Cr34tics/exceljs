@@ -1,5 +1,6 @@
 const { PassThrough } = require('stream')
-const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+
+const { load, patch, read } = require('../utils/patch-xlsx')
 
 const ExcelJS = verquire('exceljs')
 const StreamBuf = verquire('utils/stream-buf')
@@ -9,21 +10,6 @@ const StreamBuf = verquire('utils/stream-buf')
 
 // =============================================================================
 // Helpers
-
-const load = async (buffer) => {
-  const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.load(buffer)
-  return workbook
-}
-
-// Replaces text in one part of an xlsx file
-const patch = (buffer, part, from, to) => {
-  const parts = unzipSync(buffer)
-  const xml = strFromU8(parts[part])
-  expect(xml).to.match(from)
-  parts[part] = strToU8(xml.replace(from, () => to))
-  return zipSync(parts)
-}
 
 const createWorkbook = () => {
   const workbook = new ExcelJS.Workbook()
@@ -221,9 +207,7 @@ describe('Security advisories', () => {
       worksheet.mergeCells('Sheet!C1:D2')
       await workbook.commit()
 
-      expect(
-        strFromU8(unzipSync(stream.read())['xl/worksheets/sheet1.xml']),
-      ).to.contain(
+      expect(read(stream.read(), 'xl/worksheets/sheet1.xml')).to.contain(
         '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>',
       )
     })
@@ -247,7 +231,7 @@ describe('Security advisories', () => {
       })
 
       it(`${writer} refuses what means something in a path or in XML`, () => {
-        ;['png/../../../evil', 'png"/><a b="'].forEach((extension) => {
+        ;['png/../../../evil', 'png"/><a b="', '.', ''].forEach((extension) => {
           expect(() => add(extension)).to.throw(
             `Invalid image extension: ${extension}`,
           )
@@ -255,6 +239,7 @@ describe('Security advisories', () => {
         ;[...'/\\"\'&<>: \t\n\0'].forEach((character) => {
           expect(() => add(`png${character}`)).to.throw('Invalid image')
         })
+        expect(() => add()).to.throw('Invalid image extension: undefined')
       })
     })
   })

@@ -126,6 +126,9 @@ module.exports = {
         }
         return column
       },
+      findRow(rowNumber) {
+        return this.rows[rowNumber - 1]
+      },
       getRow(rowNumber) {
         let row = this.rows[rowNumber - 1]
         if (!row) {

@@ -1,17 +1,29 @@
 const { PassThrough, Readable } = require('stream')
+const { unzipSync } = require('fflate')
 
 const { load, patch, read } = require('../utils/patch-xlsx')
 
 const ExcelJS = verquire('exceljs')
+const StreamBuf = verquire('utils/stream-buf')
 
 const WORKBOOK = 'xl/workbook.xml'
 const SHEET = 'xl/worksheets/sheet1.xml'
 const TABLE = 'xl/tables/table1.xml'
+const PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 const write = async (fill) => {
   const workbook = new ExcelJS.Workbook()
   fill(workbook)
   return workbook.xlsx.writeBuffer()
+}
+
+const stream = async (fill) => {
+  const target = new StreamBuf()
+  const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: target })
+  fill(workbook)
+  await workbook.commit()
+  return target.read()
 }
 
 // Resolves to the error of a promise
@@ -82,6 +94,55 @@ describe('Round trips', () => {
       expect(await readArea(['OFFSET(S!$A$1,0,0,2,2)'])).to.be.undefined()
       expect(await readArea(['S!$ANaN:$CNaN'])).to.be.undefined()
       expect(await readArea(['S!#REF!'])).to.be.undefined()
+    })
+  })
+
+  describe('sheets of a file', () => {
+    ;['History', 'x'.repeat(32), "'quoted'", 'a/b'].forEach((name) => {
+      it(`keeps the name ${name}`, async () => {
+        const buffer = patch(
+          await write((workbook) => workbook.addWorksheet('S')),
+          WORKBOOK,
+          /name="S"/,
+          `name="${name}"`,
+        )
+        const workbook = await load(
+          await (await load(buffer)).xlsx.writeBuffer(),
+        )
+        expect(workbook.worksheets.map((ws) => ws.name)).to.deep.equal([name])
+      })
+    })
+
+    it('keeps two sheets with the same id', async () => {
+      const buffer = patch(
+        await write((workbook) => {
+          ;['a', 'b', 'c'].forEach((name) => {
+            workbook.addWorksheet(name).getCell('A1').value = name
+          })
+        }),
+        WORKBOOK,
+        /sheetId="2"/,
+        'sheetId="1"',
+      )
+      const { worksheets } = await load(
+        await (await load(buffer)).xlsx.writeBuffer(),
+      )
+      expect(
+        worksheets.map((ws) => [ws.name, ws.getCell('A1').value]),
+      ).to.deep.equal([
+        ['a', 'a'],
+        ['b', 'b'],
+        ['c', 'c'],
+      ])
+    })
+
+    it('keeps the names of cells on a sheet with commas in its name', async () => {
+      const workbook = await load(
+        await write((wb) => {
+          wb.addWorksheet('a,,b').getCell('A1').name = 'x'
+        }),
+      )
+      expect(workbook.worksheets[0].getCell('A1').names).to.deep.equal(['x'])
     })
   })
 
@@ -158,6 +219,52 @@ describe('Round trips', () => {
     })
   })
 
+  describe('images', () => {
+    const images = (buffer) =>
+      Object.entries(unzipSync(buffer))
+        .filter(([name]) => name.startsWith('xl/media/'))
+        .map(([name, data]) => [name, Buffer.from(data).toString('base64')])
+
+    it('takes an extension with a dot', async () => {
+      const workbook = await load(
+        await write((wb) => {
+          const id = wb.addImage({
+            buffer: Buffer.from(PNG, 'base64'),
+            extension: '.png',
+          })
+          wb.addWorksheet('S').addImage(id, 'B2:C3')
+        }),
+      )
+      expect(workbook.worksheets[0].getImages().length).to.equal(1)
+    })
+
+    it('decodes base64 in both writers', async () => {
+      const fill = (workbook) => {
+        const worksheet = workbook.addWorksheet('S')
+        ;[PNG, `data:image/png;base64,${PNG}`].forEach((base64) => {
+          worksheet.addBackgroundImage(
+            workbook.addImage({ base64, extension: 'png' }),
+          )
+        })
+      }
+      expect(images(await write(fill))).to.deep.equal([
+        ['xl/media/image1.png', PNG],
+        ['xl/media/image2.png', PNG],
+      ])
+      expect(images(await stream(fill))).to.deep.equal([
+        ['xl/media/image0.png', PNG],
+        ['xl/media/image1.png', PNG],
+      ])
+    })
+
+    it('rejects a file that is missing in both writers', async () => {
+      const fill = (workbook) =>
+        workbook.addImage({ filename: './missing.png', extension: 'png' })
+      expect((await errorOf(write(fill))).code).to.equal('ENOENT')
+      expect((await errorOf(stream(fill))).code).to.equal('ENOENT')
+    })
+  })
+
   describe('CSV', () => {
     const readRow = async (text) =>
       (await new ExcelJS.Workbook().csv.read(Readable.from([text])))
@@ -215,6 +322,41 @@ describe('Round trips', () => {
       // Windows can't open a folder, other systems can't read it
       expect((await errorOf(csv.readFile('./spec'))).code).to.match(
         /^(EISDIR|EPERM|EACCES)$/,
+      )
+    })
+  })
+
+  describe('streaming writer', () => {
+    it('checks the names of sheets', () => {
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream: new StreamBuf(),
+      })
+      expect(workbook.getWorksheet()).to.be.undefined()
+      const worksheet = workbook.addWorksheet('Sheet2')
+      expect(workbook.getWorksheet()).to.equal(worksheet)
+      expect(() => workbook.addWorksheet('sheet2')).to.throw('already exists')
+      expect(() => workbook.addWorksheet('a/b')).to.throw('cannot include')
+      expect(workbook.addWorksheet().name).to.equal('sheet3')
+    })
+
+    it('finds cells', () => {
+      const worksheet = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream: new StreamBuf(),
+      }).addWorksheet('S')
+      worksheet.getCell('B2').value = 5
+      expect(worksheet.findCell('B2').value).to.equal(5)
+      expect(worksheet.findCell(2, 2).value).to.equal(5)
+      expect(worksheet.findCell('C2')).to.be.undefined()
+    })
+
+    it('writes no merge of one cell', async () => {
+      const buffer = await stream((workbook) => {
+        const worksheet = workbook.addWorksheet('S')
+        worksheet.mergeCells('A1')
+        worksheet.mergeCells('B2:C3')
+      })
+      expect(read(buffer, SHEET)).to.contain(
+        '<mergeCells count="1"><mergeCell ref="B2:C3"/></mergeCells>',
       )
     })
   })

@@ -365,12 +365,17 @@ describe('Range', () => {
     expect(back.range).to.equal(range.range)
   })
 
-  it('puts quotes around a sheet name that starts with a digit', () => {
+  it('puts quotes around a sheet name that reads as something else', () => {
     const toString = (sheetName) => `${new Range(1, 1, 2, 2, sheetName)}`
     expect(toString('2024')).to.equal("'2024'!A1:B2")
     expect(toString('1a')).to.equal("'1a'!A1:B2")
     expect(toString('_a')).to.equal("'_a'!A1:B2")
-    expect(toString('Q1')).to.equal('Q1!A1:B2')
+    ;['Q1', 'R7MB22', 'r1c1', 'R', 'C5', 'rc', 'xfd1048576', 'True'].forEach(
+      (name) => expect(toString(name)).to.equal(`'${name}'!A1:B2`),
+    )
+    ;['Sheet1', 'Data', 'Rows', 'Cost1', 'A', 'Q1a', 'Falsey'].forEach((name) =>
+      expect(toString(name)).to.equal(`${name}!A1:B2`),
+    )
 
     // as in files that earlier versions wrote
     expect(new Range('2024!A1:B2').sheetName).to.equal('2024')

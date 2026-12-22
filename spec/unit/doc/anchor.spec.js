@@ -42,7 +42,7 @@ describe('Anchor', () => {
     })
   })
   // GHSA-cqmf-h7c5-g7xx: an index from a file can be huge
-  it('should create the column and row it is at, but none beyond the last of Excel', () => {
+  it('should not create the column and row it is at', () => {
     const read = (nativeCol, nativeRow) => {
       const worksheet = new Excel.Workbook().addWorksheet('S')
       const { col, row } = new Anchor(worksheet, {
@@ -54,10 +54,15 @@ describe('Anchor', () => {
       const { columns, rowCount } = worksheet
       return [col, row, columns && columns.length, rowCount]
     }
-    expect(read(16383, 1048575)).to.deep.equal([
-      16383.5, 1048575.5, 16384, 1048576,
-    ])
-    expect(read(16384, 1048576)).to.deep.equal([16384.5, 1048576.5, null, 0])
+    expect(read(2, 1)).to.deep.equal([2.5, 1.5, null, 0])
+    expect(read(1e9, 1e9)).to.deep.equal([1e9 + 0.5, 1e9 + 0.5, null, 0])
+  })
+  it('should take the default size for a column or row of size 0', () => {
+    const worksheet = createSheetMock()
+    worksheet.getColumn(1).width = 0
+    worksheet.getRow(1).height = 0
+    const anchor = new Anchor(worksheet, { col: 0.5, row: 0.5 })
+    expect([anchor.col, anchor.row]).to.deep.equal([0.5, 0.5])
   })
   describe('resize worksheet`s cells', () => {
     const context = this

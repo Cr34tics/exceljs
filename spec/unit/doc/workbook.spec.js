@@ -237,6 +237,46 @@ describe('Workbook', () => {
     expect(wb.worksheets.map(({ id }) => id)).to.deep.equal([1])
   })
 
+  describe('sheet names', () => {
+    it('can change in case only, or to the same shortened name', () => {
+      const ws = new Excel.Workbook().addWorksheet('abc')
+      ws.name = 'ABC'
+      expect(ws.name).to.equal('ABC')
+      ws.name = 'x'.repeat(40)
+      ws.name = 'x'.repeat(40)
+      expect(ws.name).to.equal('x'.repeat(31))
+      ws.name = `${'x'.repeat(30)}'x`
+      expect(ws.name).to.equal('x'.repeat(30))
+    })
+
+    it('has a default that is free', () => {
+      const wb = new Excel.Workbook()
+      wb.addWorksheet('Sheet2')
+      expect(wb.addWorksheet().name).to.equal('sheet3')
+      expect(wb.addWorksheet().name).to.equal('sheet4')
+    })
+
+    it('moves with the names of the cells', () => {
+      const wb = new Excel.Workbook()
+      const [a, b] = ['a', 'b'].map((name) => wb.addWorksheet(name))
+      a.getCell('A1').name = 'both'
+      b.getCell('B2').name = 'both'
+      b.getCell('C3').name = 'one'
+
+      b.name = 'new b'
+      expect(b.getCell('B2').names).to.deep.equal(['both'])
+      expect(wb.definedNames.model).to.deep.equal([
+        { name: 'both', ranges: ['a!$A$1', "'new b'!$B$2"] },
+        { name: 'one', ranges: ["'new b'!$C$3"] },
+      ])
+
+      wb.removeWorksheet('new b')
+      expect(wb.definedNames.model).to.deep.equal([
+        { name: 'both', ranges: ['a!$A$1'] },
+      ])
+    })
+  })
+
   describe('duplicateRows', () => {
     it('inserts duplicates', () => {
       const wb = new Excel.Workbook()
