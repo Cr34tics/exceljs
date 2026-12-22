@@ -870,6 +870,12 @@ export interface PageSetup {
   firstPageNumber: number
 
   /**
+   * Whether `firstPageNumber` is in use: `false` in a file without one, whose
+   * `firstPageNumber` is 1. Any other number is used anyway.
+   */
+  useFirstPageNumber: boolean
+
+  /**
    * How many copies to print
    */
   copies: number

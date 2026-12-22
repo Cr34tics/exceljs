@@ -589,6 +589,7 @@ worksheet.pageSetup.printTitlesColumn = 'A:C'
 | showRowColHeaders  | false          | Whether to show the row numbers and column letters                                                                                                                                                 |
 | showGridLines      | false          | Whether to show grid lines                                                                                                                                                                         |
 | firstPageNumber    |                | Which number to use for the first page                                                                                                                                                             |
+| useFirstPageNumber |                | If `false`, a firstPageNumber of 1 isn't used, as in a file without a number. Set it to `true` to start such a sheet at 1                                                                          |
 | horizontalCentered | false          | Whether to center the sheet data horizontally                                                                                                                                                      |
 | verticalCentered   | false          | Whether to center the sheet data vertically                                                                                                                                                        |
 

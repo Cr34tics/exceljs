@@ -122,6 +122,60 @@ describe('Round trips', () => {
     expect(read(buffer, WORKBOOK)).to.contain('>&apos;S&apos;!$A:$A<')
   })
 
+  it('uses the number of a first page only if it is set', async () => {
+    const pageSetup = async (buffer) =>
+      read(buffer, SHEET)
+        .match(/<pageSetup[^>]*>/)[0]
+        .match(/\w*irstPageNumber="\d+"/g)
+    const reload = async (options, change) => {
+      const workbook = await load(
+        await write((wb) => wb.addWorksheet('S', { pageSetup: options })),
+      )
+      Object.assign(workbook.worksheets[0].pageSetup, change)
+      return pageSetup(await workbook.xlsx.writeBuffer())
+    }
+    const used = (number) => [
+      `firstPageNumber="${number}"`,
+      'useFirstPageNumber="1"',
+    ]
+    const landscape = { orientation: 'landscape' }
+    expect(await reload(landscape)).to.deep.equal(['firstPageNumber="1"'])
+    expect(await reload(landscape, { firstPageNumber: 5 })).to.deep.equal(
+      used(5),
+    )
+    expect(await reload(landscape, { useFirstPageNumber: true })).to.deep.equal(
+      used(1),
+    )
+    expect(await reload({ firstPageNumber: 1 })).to.deep.equal(used(1))
+  })
+
+  it('keeps the older kind of password of a sheet', async () => {
+    const protection = '<sheetProtection sheet="1" password="CC1A"/>'
+    const buffer = patch(
+      await write((workbook) => {
+        workbook.addWorksheet('S').sheetProtection = { sheet: true }
+      }),
+      SHEET,
+      /<sheetProtection[^>]*>/,
+      protection,
+    )
+    const saved = await (await load(buffer)).xlsx.writeBuffer()
+    expect(read(saved, SHEET)).to.contain(protection)
+  })
+
+  it('has the names of cells on a sheet with a line break in its name', async () => {
+    const workbook = await load(
+      await write((wb) => {
+        const worksheet = wb.addWorksheet('a\nb\tc\u0001')
+        worksheet.getCell('A1').name = 'x'
+        expect(() => wb.addWorksheet('a b c')).to.throw('already exists')
+      }),
+    )
+    const [worksheet] = workbook.worksheets
+    expect(worksheet.name).to.equal('a b c')
+    expect(worksheet.getCell('A1').names).to.deep.equal(['x'])
+  })
+
   describe('sheets of a file', () => {
     ;['History', 'x'.repeat(32), "'quoted'", 'a/b'].forEach((name) => {
       it(`keeps the name ${name}`, async () => {
@@ -209,6 +263,10 @@ describe('Round trips', () => {
     const saved = await write((workbook) => {
       workbook.properties.date1904 = true
       const worksheet = workbook.addWorksheet('S', {
+        headerFooter: { differentFirst: true, differentOddEven: true },
+        properties: {
+          outlineProperties: { summaryBelow: true, summaryRight: true },
+        },
         pageSetup: {
           blackAndWhite: true,
           draft: true,
@@ -255,7 +313,7 @@ describe('Round trips', () => {
     })
 
     const names =
-      'date1904|blackAndWhite|draft|useFirstPageNumber|usePrinterDefaults|fitToPage|headings|gridLines|\\w+Centered|rightToLeft|show\\w+|locked|hidden|hiddenButton|sheet|objects|scenarios|select\\w+|formatCells|sort'
+      'date1904|blackAndWhite|draft|useFirstPageNumber|usePrinterDefaults|fitToPage|headings|gridLines|different\\w+|summary\\w+|\\w+Centered|rightToLeft|show\\w+|locked|hidden|hiddenButton|sheet|objects|scenarios|select\\w+|formatCells|sort'
     let count = 0
     const parts = Object.entries(unzipSync(saved)).map(([name, data]) => [
       name,
@@ -271,15 +329,17 @@ describe('Round trips', () => {
           )
         : data,
     ])
-    expect(count).to.equal(29)
+    expect(count).to.equal(33)
 
     const model = async (buffer) => {
       const { properties, worksheets } = await load(buffer)
       const [worksheet] = worksheets
-      const { pageSetup, sheetProtection, views } = worksheet
+      const { headerFooter, pageSetup, sheetProtection, views } = worksheet
       const { style, value } = worksheet.getCell('A1')
       return {
         properties,
+        outline: worksheet.properties.outlineProperties,
+        headerFooter,
         pageSetup,
         sheetProtection,
         views,
@@ -479,6 +539,28 @@ describe('Round trips', () => {
       expect(workbook.worksheets[0].getImages().length).to.equal(1)
     })
 
+    it('has one type for png and PNG', async () => {
+      const fill = (workbook) => {
+        workbook.addWorksheet('S')
+        ;['png', 'PNG'].forEach((extension) => {
+          workbook.addImage({ base64: PNG, extension })
+        })
+      }
+      const types = (buffer) =>
+        read(buffer, '[Content_Types].xml').match(/Extension="png"/gi)
+      const buffer = await write(fill)
+      expect(types(buffer)).to.deep.equal(['Extension="png"'])
+      expect(types(await stream(fill))).to.deep.equal(['Extension="png"'])
+
+      const parts = unzipSync(buffer)
+      parts['xl/media/image2.PNG'] = parts['xl/media/image2.png']
+      delete parts['xl/media/image2.png']
+      const workbook = await load(zipSync(parts))
+      const saved = await workbook.xlsx.writeBuffer()
+      expect(types(saved)).to.deep.equal(['Extension="png"'])
+      expect(images(saved).length).to.equal(2)
+    })
+
     it('can be in one cell', async () => {
       const workbook = await load(
         await write((wb) => {
@@ -556,6 +638,15 @@ describe('Round trips', () => {
         workbook.addImage({ filename: './missing.png', extension: 'png' })
       expect((await errorOf(write(fill))).code).to.equal('ENOENT')
       expect((await errorOf(stream(fill))).code).to.equal('ENOENT')
+    })
+
+    it('rejects a folder in the streaming writer', async () => {
+      const error = await errorOf(
+        stream((workbook) =>
+          workbook.addImage({ filename: './spec', extension: 'png' }),
+        ),
+      )
+      expect(error.message).to.contain('not a file')
     })
   })
 
@@ -701,6 +792,26 @@ describe('Round trips', () => {
     })
   })
 
+  it('writes no file to a stream that has ended or is destroyed', async () => {
+    const workbook = new ExcelJS.Workbook()
+    workbook.addWorksheet('S')
+    const ended = new PassThrough()
+    ended.end()
+    const destroyed = new PassThrough()
+    destroyed.destroy()
+    const errors = []
+    for (const target of [ended, destroyed]) {
+      errors.push(errorOf(workbook.xlsx.write(target)))
+      errors.push(errorOf(workbook.csv.write(target)))
+      expect(
+        () => new ExcelJS.stream.xlsx.WorkbookWriter({ stream: target }),
+      ).to.throw('has ended')
+    }
+    ;(await Promise.all(errors)).forEach((error) => {
+      expect(error.message).to.contain('has ended')
+    })
+  })
+
   it('closes the file if writing fails', async () => {
     const { createWriteStream } = fs
     const files = []
@@ -742,6 +853,47 @@ describe('Round trips', () => {
   })
 
   describe('streaming writer', () => {
+    it('rejects if its stream fails or closes before the end', async () => {
+      const commit = async (options, wait) => {
+        const workbook = new ExcelJS.stream.xlsx.WorkbookWriter(options)
+        workbook.addWorksheet('S').addRow([1]).commit()
+        await wait
+        const error = await errorOf(workbook.commit())
+        return error.code
+      }
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 50))
+      const closing = () => {
+        const target = new Writable({ write() {} })
+        setImmediate(() => target.destroy())
+        return target
+      }
+      const filename = './missing/x.xlsx'
+      expect(await commit({ filename })).to.equal('ENOENT')
+      expect(await commit({ filename }, wait())).to.equal('ENOENT')
+      const code = 'ERR_STREAM_PREMATURE_CLOSE'
+      expect(await commit({ stream: closing() })).to.equal(code)
+      expect(await commit({ stream: closing() }, wait())).to.equal(code)
+    })
+
+    it('rejects a second commit', async () => {
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream: new StreamBuf(),
+      })
+      workbook.addWorksheet('S')
+      expect(await workbook.commit()).to.equal(workbook)
+      const unhandled = []
+      const listener = (error) => unhandled.push(error)
+      process.on('unhandledRejection', listener)
+      try {
+        const error = await errorOf(workbook.commit())
+        expect(error.message).to.contain('already finalizing')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      } finally {
+        process.off('unhandledRejection', listener)
+      }
+      expect(unhandled).to.deep.equal([])
+    })
+
     it('checks the names of sheets', () => {
       const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
         stream: new StreamBuf(),
