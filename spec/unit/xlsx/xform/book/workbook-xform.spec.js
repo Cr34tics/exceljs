@@ -33,5 +33,25 @@ const expectations = [
 ]
 
 describe('WorkbookXform', () => {
+  it('reads the target of a relationship only once for all its sheets', () => {
+    const worksheet = {}
+    let reads = 0
+    const rel = {
+      Id: 'rId1',
+      get Target() {
+        reads++
+        return ' /xl/worksheets/sheet1.xml'
+      },
+    }
+    new WorkbookXform().reconcile({
+      workbookRels: [rel],
+      sheets: [1, 2].map((id) => ({ id, name: `S${id}`, rId: 'rId1' })),
+      worksheetHash: { 'xl/worksheets/sheet1.xml': worksheet },
+      media: [],
+    })
+    expect(worksheet.name).to.equal('S2')
+    expect(reads).to.equal(1)
+  })
+
   testXformHelper(expectations)
 })
