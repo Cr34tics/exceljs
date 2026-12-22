@@ -2059,9 +2059,10 @@ If priority values are not specified for a given rule, ExcelJS will assign them
 in ascending order.
 
 Note: at present, only a subset of conditional formatting rules are supported.
-Specifically, only the formatting rules that do not require XML rendering
-inside an &lt;extLst&gt; element. This means that datasets and three specific
-icon sets (3Triangles, 3Stars, 5Boxes) are not supported.
+The streaming writer also leaves out everything that requires XML rendering
+inside an &lt;extLst&gt; element: custom icon sets, three specific icon sets
+(3Triangles, 3Stars, 5Boxes) and some properties of data bars, such as a solid
+fill.
 
 ```javascript
 // add a checkerboard pattern to A1:E7 based on row + col being even or odd
@@ -2665,7 +2666,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to.                                                                                                                          |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to.                                                                                     |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`.                                                                                                        |
-| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`.                                                           |
+| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Conditional formats keep their styles either way. Default is `false`.         |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object
