@@ -226,6 +226,15 @@ describe('Workbook', () => {
     expect(wb.worksheets.map(({ name }) => name)).to.deep.equal(['b', 'c', 'd'])
   })
 
+  it('keeps a new sheet that has the id of a removed one', () => {
+    const wb = new Excel.Workbook()
+    const ws = wb.addWorksheet('a')
+    ws.destroy()
+    wb.addWorksheet('b')
+    ws.destroy()
+    expect(wb.worksheets.map(({ name }) => name)).to.deep.equal(['b'])
+  })
+
   it('leaves out worksheets without a usable id in a model', () => {
     const wb = new Excel.Workbook()
     const sheet = wb.addWorksheet('a').model
@@ -245,8 +254,10 @@ describe('Workbook', () => {
       ws.name = 'x'.repeat(40)
       ws.name = 'x'.repeat(40)
       expect(ws.name).to.equal('x'.repeat(31))
-      ws.name = `${'x'.repeat(30)}'x`
-      expect(ws.name).to.equal('x'.repeat(30))
+      ;["'", '\u{1f600}'].forEach((end) => {
+        ws.name = `${'x'.repeat(30)}${end}x`
+        expect(ws.name).to.equal('x'.repeat(30))
+      })
     })
 
     it('has a default that is free', () => {
@@ -270,10 +281,23 @@ describe('Workbook', () => {
         { name: 'one', ranges: ["'new b'!$C$3"] },
       ])
 
-      wb.removeWorksheet('new b')
-      expect(wb.definedNames.model).to.deep.equal([
-        { name: 'both', ranges: ['a!$A$1'] },
+      // Another sheet can take over the name and its cells
+      b.name = 'A1'
+      a.name = 'x'
+      wb.removeWorksheet('A1')
+      wb.addWorksheet('A1')
+      expect(wb.definedNames.getRanges('both').ranges).to.deep.equal([
+        "'A1'!$B$2",
+        'x!$A$1',
       ])
+    })
+
+    it('must be text in a model too', () => {
+      const wb = new Excel.Workbook()
+      const sheet = wb.addWorksheet('a').model
+      expect(() => {
+        wb.model = { ...wb.model, worksheets: [{ ...sheet, name: 2024 }] }
+      }).to.throw('The name has to be a string.')
     })
   })
 

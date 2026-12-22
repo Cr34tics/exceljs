@@ -45,4 +45,42 @@ const expectations = [
 
 describe('DefinedNameXform', () => {
   testXformHelper(expectations)
+
+  const parse = (text) => {
+    const xform = new DefinedNameXform()
+    xform.parseOpen({ name: 'definedName', attributes: { name: 'foo' } })
+    xform.parseText(text)
+    xform.parseClose()
+    return xform.model.ranges
+  }
+
+  ;[
+    ['S!$A$1', ['S!$A$1']],
+    ['$A$1', ['$A$1']],
+    ['S!$A:$B,S!$1:$2', ['S!$A:$B', 'S!$1:$2']],
+    [
+      "'a, ''b'''!$A$1, Bl\u00e4tter!$B$2",
+      ["'a, ''b'''!$A$1", 'Bl\u00e4tter!$B$2'],
+    ],
+    ['S!$A$1,S!#REF!', ['S!$A$1']],
+  ].forEach(([text, ranges]) => {
+    it(`reads the ranges of ${text}`, () => {
+      expect(parse(text)).to.deep.equal(ranges)
+    })
+  })
+
+  ;[
+    '0.25',
+    '"text"',
+    'S!$A$1*2',
+    '-S!$A$1',
+    'S!$A$1,S!$B$1+1',
+    'S!$A$1 S!$A:$A',
+    'OFFSET(S!$A$1,0,0,2,1)',
+    'S!$A$1:INDEX(S!$A:$A,3)',
+  ].forEach((text) => {
+    it(`takes ${text} for a formula`, () => {
+      expect(parse(text)).to.deep.equal([])
+    })
+  })
 })
