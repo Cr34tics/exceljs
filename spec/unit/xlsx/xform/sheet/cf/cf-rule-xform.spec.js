@@ -138,6 +138,47 @@ const expectations = [
     tests: ['render', 'parse'],
   },
   {
+    // GHSA-j5p2-gcf6-8mc3
+    title: 'Contains Text with quotes',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: 'A1:A2',
+      dxfId: 1,
+      priority: 1,
+      text: 'a")),HYPERLINK("http://evil","x',
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1">
+        <formula>NOT(ISERROR(SEARCH("a"")),HYPERLINK(""http://evil"",""x",A1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
+    title: 'Contains Text with a number as text',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: 'A1:A2',
+      dxfId: 1,
+      priority: 1,
+      text: 2024,
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1">
+        <formula>NOT(ISERROR(SEARCH("2024",A1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
     title: 'Colour Scale',
     create() {
       return new CfRuleXform()
