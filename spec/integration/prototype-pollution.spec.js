@@ -163,6 +163,116 @@ describe('names that every object inherits', () => {
       expect(table.getColumn(name).column).to.be.undefined()
     })
 
+    // The row has no such value, but it inherits a built-in under that key.
+    it(`leaves the cell empty in a column with the key ${name}`, () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.columns = [{ key: name }]
+
+      expect(ws.addRow({}).getCell(1).value).to.be.null()
+    })
+
+    it(`finds no image or data validation ${name}`, () => {
+      const wb = new ExcelJS.Workbook()
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+      const { dataValidations } = wb.addWorksheet('sheet')
+
+      expect(wb.getImage(name)).to.be.undefined()
+      expect(writer.getImage(name)).to.be.undefined()
+      expect(dataValidations.find(name)).to.be.undefined()
+    })
+
+    it(`takes ${name} for a pivot table only if the source has it`, () => {
+      const pivotOn = (header) => {
+        const wb = new ExcelJS.Workbook()
+        const sourceSheet = wb.addWorksheet('source')
+        sourceSheet.addRows([
+          [header, 'B', 'C'],
+          ['a', 'b', 1],
+        ])
+        return wb.addWorksheet('sheet').addPivotTable({
+          sourceSheet,
+          rows: [name],
+          columns: ['B'],
+          values: ['C'],
+          metric: 'sum',
+        })
+      }
+
+      expect(pivotOn(name).rows).to.deep.equal([0])
+      expect(() => pivotOn('A')).to.throw(`"${name}" was not found`)
+    })
+
+    it(`keeps the defined name ${name} of a cell`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').getCell('A1').name = name
+      const wb2 = await load(await wb.xlsx.writeBuffer())
+
+      expect(wb2.getWorksheet('sheet').getCell('A1').name).to.equal(name)
+    })
+
+    it(`keeps the number format ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').getCell('A1').numFmt = name
+      const wb2 = await load(await wb.xlsx.writeBuffer())
+
+      expect(wb2.getWorksheet('sheet').getCell('A1').numFmt).to.equal(name)
+    })
+
+    it(`does not take ${name} for a background image`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const id = wb.addImage({ buffer: Buffer.from('x'), extension: 'png' })
+      wb.addWorksheet('sheet').addBackgroundImage(id)
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/worksheets/_rels/sheet1.xml.rels',
+          /(\/media\/)[^"]*/,
+          `$1${name}`,
+        ),
+      )
+
+      const ws = wb2.getWorksheet('sheet')
+      expect(ws.getBackgroundImageId()).to.be.undefined()
+    })
+
+    it(`does not take ${name} for the state of a view`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet', { views: [{ state: 'frozen', xSplit: 1 }] })
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/worksheets/sheet1.xml',
+          /(<pane [^>]*state=")[^"]*/,
+          `$1${name}`,
+        ),
+      )
+
+      // the default
+      expect(wb2.getWorksheet('sheet').views[0].state).to.equal('split')
+    })
+
+    it(`does not take ${name} for a shared formula in a file`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.getCell('A1').value = {
+        formula: 'B1',
+        shareType: 'shared',
+        ref: 'A1:A2',
+      }
+      ws.getCell('A2').value = { sharedFormula: 'A1' }
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/worksheets/sheet1.xml',
+          /(<f t="shared" si=")[^"]*("\/>)/,
+          `$1${name}$2`,
+        ),
+      )
+
+      const { value } = wb2.getWorksheet('sheet').getCell('A2')
+      expect(value.sharedFormula).to.be.undefined()
+    })
+
     it(`does not take ${name} for the master of a shared formula`, async () => {
       const wb = new ExcelJS.Workbook()
       wb.addWorksheet('sheet').getCell('A1').value = { sharedFormula: name }
@@ -206,12 +316,16 @@ describe('names that every object inherits', () => {
     expect(column.style.font).to.deep.equal({ bold: true })
   })
 
-  // The row has no such value, but it inherits Object.prototype under that key.
-  it('leaves the cell empty in a column with the key __proto__', () => {
+  it('takes a value that a row has from its class', () => {
+    class Person {
+      get name() {
+        return 'x'
+      }
+    }
     const ws = new ExcelJS.Workbook().addWorksheet('sheet')
-    ws.columns = [{ key: '__proto__' }]
+    ws.columns = [{ key: 'name' }]
 
-    expect(ws.addRow({}).getCell(1).value).to.be.null()
+    expect(ws.addRow(new Person()).getCell(1).value).to.equal('x')
   })
 
   it('does not merge __proto__ from a note', () => {
