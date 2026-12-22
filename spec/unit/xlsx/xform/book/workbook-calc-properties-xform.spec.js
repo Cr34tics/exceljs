@@ -22,7 +22,7 @@ const expectations = [
     },
     preparedModel: { fullCalcOnLoad: true },
     xml: '<calcPr calcId="171027" fullCalcOnLoad="1"></calcPr>',
-    parsedModel: {},
+    parsedModel: { fullCalcOnLoad: true },
     tests: ['render', 'renderIn', 'parse'],
   },
 ]

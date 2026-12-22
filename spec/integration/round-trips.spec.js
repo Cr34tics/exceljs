@@ -308,6 +308,62 @@ describe('Round trips', () => {
       ])
     })
 
+    it('opens with a sheet that is still there', async () => {
+      const workbook = new ExcelJS.Workbook()
+      ;['a', 'b', 'c'].forEach((name) => workbook.addWorksheet(name))
+      workbook.views = [{ firstSheet: 1, activeTab: 2 }]
+      const view = async () =>
+        read(await workbook.xlsx.writeBuffer(), WORKBOOK).match(
+          /( firstSheet="\d")?( activeTab="\d")?\/><\/bookViews>/,
+        )[0]
+      workbook.removeWorksheet('b')
+      expect(await view()).to.equal(' firstSheet="1"/></bookViews>')
+      workbook.removeWorksheet('c')
+      expect(await view()).to.equal('/></bookViews>')
+      expect(workbook.views).to.deep.equal([{ firstSheet: 1, activeTab: 2 }])
+    })
+
+    it('removes the pivot table of a sheet with the sheet', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const sourceSheet = workbook.addWorksheet('source')
+      sourceSheet.addRows([
+        ['a', 'b', 'c'],
+        ['x', 'y', 1],
+      ])
+      const add = () =>
+        workbook.addWorksheet('pivot').addPivotTable({
+          sourceSheet,
+          rows: ['a'],
+          columns: ['b'],
+          values: ['c'],
+          metric: 'sum',
+        })
+      add()
+      workbook.removeWorksheet('pivot')
+      const parts = Object.keys(unzipSync(await workbook.xlsx.writeBuffer()))
+      expect(parts.filter((name) => /pivot/i.test(name))).to.deep.equal([])
+      expect(add).not.to.throw()
+    })
+
+    it('keeps the request to calculate a workbook when it is opened', async () => {
+      const buffer = await write((workbook) => {
+        workbook.addWorksheet('a')
+        workbook.calcProperties.fullCalcOnLoad = true
+      })
+      const workbook = await load(buffer)
+      expect(workbook.calcProperties.fullCalcOnLoad).to.equal(true)
+      expect(read(await workbook.xlsx.writeBuffer(), WORKBOOK)).to.contain(
+        'fullCalcOnLoad="1"',
+      )
+    })
+
+    it('saves a file that has no workbook.xml', async () => {
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.readFile('./spec/integration/data/missing-bits.xlsx')
+      const { worksheets } = await load(await workbook.xlsx.writeBuffer())
+      expect(worksheets).to.have.length(workbook.worksheets.length)
+    })
+
     it('keeps the name of a cell on several sheets', async () => {
       const buffer = patch(
         await write((workbook) => {
@@ -591,6 +647,46 @@ describe('Round trips', () => {
       expect(await rule(write, { type: 'containsText' })).to.equal(
         '<cfRule type="containsText" priority="1"><formula>NOT(ISERROR(SEARCH(&quot;&quot;,A1)))</formula></cfRule>',
       )
+    })
+  })
+
+  describe('extended conditional formats', () => {
+    const bar = (gradient) => ({
+      type: 'dataBar',
+      gradient,
+      cfvo: [{ type: 'min' }, { type: 'max' }],
+      color: { argb: 'FF00FF00' },
+    })
+    const stars = {
+      type: 'iconSet',
+      iconSet: '3Stars',
+      cfvo: [0, 33, 67].map((value) => ({ type: 'percent', value })),
+    }
+
+    it('are written if they are added after a save', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const worksheet = workbook.addWorksheet('S')
+      worksheet.addConditionalFormatting({ ref: 'A1', rules: [bar(true)] })
+      await workbook.xlsx.writeBuffer()
+      worksheet.addConditionalFormatting({ ref: 'A2', rules: [stars] })
+      expect(read(await workbook.xlsx.writeBuffer(), SHEET)).to.contain(
+        '<x14:iconSet iconSet="3Stars">',
+      )
+    })
+
+    it('have an id only if there is an extended part', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const rule = bar(false)
+      workbook
+        .addWorksheet('S')
+        .addConditionalFormatting({ ref: 'A1', rules: [rule] })
+      const ids = async () =>
+        read(await workbook.xlsx.writeBuffer(), SHEET).match(
+          /x14:id>\{[^}]+\}<|x14:cfRule [^>]*id="\{[^}]+\}"|x14:id\/>/g,
+        )
+      expect(await ids()).to.have.length(2)
+      rule.gradient = true
+      expect(await ids()).to.equal(null)
     })
   })
 
@@ -1021,6 +1117,16 @@ describe('Round trips', () => {
       expect(workbook.definedNames.model[0].ranges).to.deep.equal([
         "'c d'!$A$1",
       ])
+    })
+
+    it('writes the company and the manager', async () => {
+      const workbook = await load(
+        await stream((writer) => {
+          Object.assign(writer, { company: 'x', manager: 'y' })
+          writer.addWorksheet('S')
+        }),
+      )
+      expect([workbook.company, workbook.manager]).to.deep.equal(['x', 'y'])
     })
 
     it('finds cells', () => {
