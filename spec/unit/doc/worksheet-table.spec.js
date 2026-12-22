@@ -236,6 +236,38 @@ describe('Worksheet', () => {
       expect(ws.getTables().length).to.equal(1)
     })
 
+    it('has a name that no other table of the sheet has', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const [a, b] = ['A', 'B'].map((name) =>
+        ws.addTable({ name, ref: 'A1', columns: [{ name: 'x' }], rows: [] }),
+      )
+      expect(() => {
+        b.name = 'A'
+      }).to.throw('Table name already exists: A')
+      b.name = 'B'
+      expect(ws.getTable('A')).to.equal(a)
+      expect(ws.getTable('B')).to.equal(b)
+
+      ws.removeTable('A')
+      a.name = 'C'
+      expect(ws.getTable('C')).to.be.undefined()
+    })
+
+    it('has a label or a function in the first total', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const table = ws.addTable({
+        name: 'T',
+        ref: 'A1',
+        totalsRow: true,
+        columns: [{ name: 'x' }],
+        rows: [[1]],
+      })
+      expect(ws.getCell('A3').value).to.equal('Total')
+      table.getColumn(0).totalsRowFunction = 'sum'
+      table.commit()
+      expect(ws.getCell('A3').formula).to.equal('SUBTOTAL(109,T[x])')
+    })
+
     it('reads and changes the theme', () => {
       const table = new Excel.Workbook().addWorksheet('blort').addTable({
         name: 'T',
