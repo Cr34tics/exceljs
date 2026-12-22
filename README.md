@@ -2665,7 +2665,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to.                                                                                                                          |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to.                                                                                     |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`.                                                                                                        |
-| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`.                                                           |
+| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Conditional formats keep their styles either way. Default is `false`.         |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object

@@ -2223,7 +2223,8 @@ export namespace stream {
 
       /**
        * Specifies whether to add style information to the workbook.
-       * Styles can add some performance overhead. Default is false
+       * Styles can add some performance overhead. Conditional formats keep
+       * their styles either way. Default is false
        */
       useStyles: boolean
     }

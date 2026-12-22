@@ -589,6 +589,41 @@ describe('WorkbookWriter', () => {
         })
     })
 
+    it('with styles of conditional formatting and default options', async () => {
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: TEST_XLSX_FILE_NAME,
+      })
+      const ws = wb.addWorksheet('Hello')
+      const font = { bold: true, color: { argb: 'FFFF0000' } }
+      const cell = ws.getCell('A1')
+      cell.value = 7
+      cell.font = font
+      ws.addConditionalFormatting({
+        ref: 'A1',
+        rules: [{ font }, { numFmt: '0.0' }, { numFmt: '0.000' }].map(
+          (style) => ({ type: 'expression', formulae: ['TRUE'], style }),
+        ),
+      })
+      await wb.commit()
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.readFile(TEST_XLSX_FILE_NAME)
+      const ws2 = wb2.getWorksheet('Hello')
+      const [{ rules }] = ws2.conditionalFormattings
+      expect(rules[0].style.font).to.deep.equal(font)
+      expect(rules[1].style.numFmt).to.deep.equal({
+        id: 164,
+        formatCode: '0.0',
+      })
+      expect(rules[2].style.numFmt).to.deep.equal({
+        id: 165,
+        formatCode: '0.000',
+      })
+
+      // only cells need useStyles
+      expect(ws2.getCell('A1').font).to.not.deep.equal(font)
+    })
+
     it('with conditional formatting that contains numFmt (#1814)', async () => {
       const sheet = 'conditionalFormatting'
       const options = { filename: TEST_XLSX_FILE_NAME, useStyles: true }

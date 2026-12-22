@@ -202,6 +202,85 @@ describe('Workbook', () => {
       )
     })
 
+    describe('Conditional formats and table columns', () => {
+      const RED = {
+        type: 'pattern',
+        pattern: 'solid',
+        bgColor: { argb: 'FFFF0000' },
+      }
+      const GREEN = { ...RED, bgColor: { argb: 'FF00FF00' } }
+
+      const createWorkbook = () => {
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('blort')
+        ws.addTable({
+          name: 'table1',
+          ref: 'A1',
+          columns: [
+            { name: 'a', style: { fill: RED } },
+            { name: 'b', style: { fill: GREEN } },
+          ],
+          rows: [[1, 2]],
+        })
+        ws.addConditionalFormatting({
+          ref: 'A2:B2',
+          rules: [RED, GREEN].map((fill) => ({
+            type: 'expression',
+            formulae: ['TRUE'],
+            style: { fill },
+          })),
+        })
+        return wb
+      }
+
+      const getRules = (wb) =>
+        wb.getWorksheet('blort').conditionalFormattings[0].rules
+
+      const getTable = (wb) => wb.getWorksheet('blort').getTable('table1')
+
+      const saveAndGetFills = async (wb, options) => {
+        const wb2 = new ExcelJS.Workbook()
+        await wb2.xlsx.load(await wb.xlsx.writeBuffer(options))
+        const getFill = ({ style }) => style && style.fill
+        return {
+          rules: getRules(wb2).map(getFill),
+          columns: getTable(wb2).model.columns.map(getFill),
+          cell: wb2.getWorksheet('blort').getCell('A2').fill,
+        }
+      }
+
+      it('keep their styles without useStyles, unlike cells', async () => {
+        expect(
+          await saveAndGetFills(createWorkbook(), { useStyles: false }),
+        ).to.deep.equal({
+          rules: [RED, GREEN],
+          columns: [RED, GREEN],
+          cell: undefined,
+        })
+      })
+
+      // null as well, because the XML writer skips only undefined
+      ;[undefined, null].forEach((removed) => {
+        it(`lose the style of a rule that is changed to ${removed}`, async () => {
+          const wb = createWorkbook()
+          await wb.xlsx.writeBuffer()
+
+          getRules(wb)[0].style = removed
+          const { rules } = await saveAndGetFills(wb)
+          expect(rules).to.deep.equal([undefined, GREEN])
+        })
+
+        it(`lose the style of a column that is changed to ${removed}`, async () => {
+          const wb = createWorkbook()
+          await wb.xlsx.writeBuffer()
+
+          getTable(wb).getColumn(0).style = removed
+          const { columns } = await saveAndGetFills(wb)
+          expect(columns).to.deep.equal([undefined, GREEN])
+        })
+      })
+    })
+
     it('sets col styles', () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('basket')
