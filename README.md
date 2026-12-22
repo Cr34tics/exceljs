@@ -2296,6 +2296,9 @@ Note that in both cases, the extension must be specified.
 Valid extension values include 'jpeg', 'png', 'gif'.
 An extension with characters other than letters, digits and `_ . + -` throws an error.
 
+A filename is opened as it is given, from any folder the process can read.
+If a part of it comes from a user, check first that it stays in the folder you expect.
+
 ```javascript
 // add image to workbook by filename
 const imageId1 = workbook.addImage({
@@ -2623,6 +2626,26 @@ await workbook.csv.writeFile(filename, options)
 // write to a new buffer
 const buffer = await workbook.csv.writeBuffer()
 ```
+
+A CSV file can't say that a value is text: a spreadsheet program runs one that starts with `=`, `+`, `-` or `@` as a formula.
+ExcelJS writes strings as they are. If they come from people you don't trust, write an XLSX file, where a string stays a string,
+or put an apostrophe before everything that could start a formula, also after a quote, a line break or a usual separator:
+
+```javascript
+const options = {
+  formatterOptions: {
+    transform: (row) =>
+      row.map((value) =>
+        typeof value === 'string'
+          ? value.replace(/(?<=^|[",;|\t\r\n])(?=[=+\-@])/g, "'")
+          : value,
+      ),
+  },
+}
+await workbook.csv.writeFile(filename, options)
+```
+
+No such change is safe in every program, for example one that also splits at spaces, see OWASP's page on [CSV injection](https://owasp.org/www-community/attacks/CSV_Injection).
 
 The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
