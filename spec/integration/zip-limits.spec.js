@@ -2389,6 +2389,14 @@ describe('zip decompression limits', function () {
       await Promise.all(reads)
     })
 
+    it('reads on from a legacy stream input that calls itself destroyed', async () => {
+      const input = legacyInput(chunksOf(large))
+      // with most of its data still to come
+      input.once('data', () => Object.assign(input, { destroyed: true }))
+      const rows = await withinTime(streamRead(input), 'the read', 5000)
+      expect(rows).to.equal(5000)
+    })
+
     it('reads one archive after another from a legacy stream', async () => {
       const input = new Stream()
       const listeners = () =>
@@ -2872,6 +2880,29 @@ describe('zip decompression limits', function () {
       expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
     })
 
+    it('reads an input of the streamx package that fails after its end', async () => {
+      const file = rezip(streamedLayout(large), (files) => ({
+        ...files,
+        'xl/media/after.bin': [incompressible(200 * 1024), { level: 0 }],
+      }))
+      const input = tar.pack()
+      const closed = new Promise((resolve) => input.on('close', resolve))
+      input.on('end', () => input.destroy(new Error('late')))
+      // two pieces, each more than a stream buffers: the parser gets the
+      // second only once the worksheet, in the first, is read
+      input.push(file.subarray(0, file.length / 2))
+      input.push(file.subarray(file.length / 2))
+      input.push(null)
+      let rows = 0
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        input,
+      )) {
+        await withinTime(closed, 'the input')
+        for await (const row of worksheet) if (row) rows++
+      }
+      expect(rows).to.equal(5000)
+    })
+
     it('fails with the entry it reads if a tar archive is cut off', async () => {
       const extract = await extractTar([large])
       const [, entry] = await once(extract, 'entry')
@@ -3038,19 +3069,38 @@ describe('zip decompression limits', function () {
     })
 
     it("fails with an input's own error if that comes after it was destroyed", async () => {
-      // a tick later, as with readable-stream 2 and 3
-      const input = new readableStream.Readable({ read() {} })
       const failure = new Error('failed')
-      const { pipe } = input
-      input.pipe = (parser) => {
-        const { write } = parser
-        // just as the parser is ready for more
-        parser.write = (chunk) => write(chunk, () => input.destroy(failure))
-        return pipe.call(input, parser)
+      // destroys `input` just as the parser is ready for more
+      const readDestroying = (input, error) => {
+        const { pipe } = input
+        input.pipe = (parser) => {
+          const { write } = parser
+          parser.write = (chunk) => write(chunk, () => input.destroy(error))
+          return pipe.call(input, parser)
+        }
+        input.push(large.subarray(0, 5000))
+        return rejectionOf(withinTime(streamRead(input), 'the read'))
       }
-      input.push(large.subarray(0, 5000))
-      const error = await rejectionOf(withinTime(streamRead(input), 'the read'))
-      expect(error).to.equal(failure)
+      const read = () => {}
+      const errors = await Promise.all([
+        // a tick later, as with readable-stream 2 and 3
+        readDestroying(new readableStream.Readable({ read }), failure),
+        // the same for one that wouldn't tell if it just closed
+        readDestroying(
+          new readableStream.Readable({ read, emitClose: false }),
+          failure,
+        ),
+        // once it has closed, which takes it a while
+        readDestroying(
+          new Readable({
+            read,
+            destroy(error, callback) {
+              setTimeout(callback, 20, failure)
+            },
+          }),
+        ),
+      ])
+      errors.forEach((error) => expect(error).to.equal(failure))
     })
 
     it("reads an HTTP upload whose client doesn't wait for the answer", async () => {
