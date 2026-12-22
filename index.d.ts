@@ -1154,6 +1154,10 @@ export interface Cvfo {
 export interface ConditionalFormattingBaseRule {
   priority: number
   style?: Partial<Style>
+  /**
+   * Keeps the rules with a lower priority from being applied to a cell that this one matches
+   */
+  stopIfTrue?: boolean
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
   type: 'expression'
@@ -1176,6 +1180,14 @@ export interface Top10RuleType extends ConditionalFormattingBaseRule {
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
   type: 'aboveAverage'
   aboveAverage: boolean
+  /**
+   * Also matches cells that are equal to the average
+   */
+  equalAverage?: boolean
+  /**
+   * Number of standard deviations that a cell has to be above or below the average
+   */
+  stdDev?: number
 }
 
 export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
