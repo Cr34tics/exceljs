@@ -23,6 +23,26 @@ const expectations = [
     },
     tests: ['render', 'renderIn', 'parse'],
   },
+  ...[
+    // the same without a backslash
+    ['yyyy\\-mm\\-dd\\ hh\\:mm', 'yyyy-mm-dd hh:mm'],
+    ['\\+0;\\(0\\)', '+0;(0)'],
+    // a date, a percentage, a fraction and an exponent without it
+    ['0.0,,\\M', '0.0,,\\M'],
+    ['0\\%', '0\\%'],
+    ['00\\/00', '00\\/00'],
+    ['e\\-mm', 'e\\-mm'],
+    // a backslash that is text
+    ['0\\\\-', '0\\\\-'],
+    ['&quot;\\-&quot;0', '"\\-"0'],
+    ['[$\\-411]0', '[$\\-411]0'],
+  ].map(([xml, formatCode]) => ({
+    title: `backslash in ${xml}`,
+    create: () => new NumFmtXform(),
+    xml: `<numFmt numFmtId="165" formatCode="${xml}"/>`,
+    parsedModel: { id: 165, formatCode },
+    tests: ['parse'],
+  })),
 ]
 
 describe('NumFmtXform', () => {
