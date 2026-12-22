@@ -27,11 +27,21 @@ const expectations = [
     // the same without a backslash
     ['yyyy\\-mm\\-dd\\ hh\\:mm', 'yyyy-mm-dd hh:mm'],
     ['\\+0;\\(0\\)', '+0;(0)'],
-    // a date, a percentage, a fraction and an exponent without it
+    ['dd\\.mm\\.yyyy', 'dd.mm.yyyy'],
+    ['yyyy\\.mm\\.dd', 'yyyy.mm.dd'],
+    ['[$-409]dddd\\,\\ mmmm\\ dd\\,\\ yyyy', '[$-409]dddd, mmmm dd, yyyy'],
+    // a date, a percentage, a fraction, an exponent, a decimal point and a
+    // thousands separator without it
     ['0.0,,\\M', '0.0,,\\M'],
     ['0\\%', '0\\%'],
     ['00\\/00', '00\\/00'],
     ['e\\-mm', 'e\\-mm'],
+    ['0E\\+0', '0E\\+0'],
+    ['0\\.0', '0\\.0'],
+    ['hh\\.mm\\.ss', 'hh\\.mm\\.ss'],
+    ['#\\,0', '#\\,0'],
+    // any other character keeps it
+    ['\\$#,##0', '\\$#,##0'],
     // a backslash that is text
     ['0\\\\-', '0\\\\-'],
     ['&quot;\\-&quot;0', '"\\-"0'],
