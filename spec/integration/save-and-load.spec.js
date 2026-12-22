@@ -596,7 +596,11 @@ describe('Saving and loading', () => {
       const date = vm.runInNewContext('new Date(Date.UTC(2026, 11, 22))')
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('sheet')
-      ws.addRow([date, { formula: 'A1', result: date }])
+      ws.addRow([
+        date,
+        { formula: 'A1', result: date },
+        { text: date, hyperlink: 'http://a.com' },
+      ])
 
       expect(ws.getCell('A1').type).to.equal(ExcelJS.ValueType.Date)
       expect(ws.getCell('B1').effectiveType).to.equal(ExcelJS.ValueType.Date)
@@ -608,6 +612,9 @@ describe('Saving and loading', () => {
       const ws2 = (await saveAndLoad(wb)).getWorksheet('sheet')
       expect(ws2.getCell('A1').value).to.deep.equal(new Date(date.getTime()))
       expect(ws2.getCell('B1').result).to.deep.equal(new Date(date.getTime()))
+      expect(ws2.getCell('C1').value.text).to.deep.equal(
+        new Date(date.getTime()),
+      )
     })
 
     ;[undefined, null].forEach((nothing) => {
@@ -1168,6 +1175,9 @@ describe('Saving and loading', () => {
         const wb = new ExcelJS.Workbook()
         const ws = wb.addWorksheet('sheet')
         ws.addRow([value, { formula: 'A1', result: value }, 1])
+        // (in a file it can't share an array formula, and gets its own)
+        ws.fillFormula('D1', 'A1', [1], 'array')
+        ws.getCell('E1').value = { sharedFormula: 'D1', result: value }
         const row = (await saveAndLoad(wb)).worksheets[0].getRow(1)
         const [first] = (await load(await stream((s) => s.addRow([value]))))
           .worksheets
@@ -1175,6 +1185,10 @@ describe('Saving and loading', () => {
         expect(row.getCell(1).value).to.deep.equal({ error: '#NUM!' })
         expect(row.getCell(2).result).to.deep.equal({ error: '#NUM!' })
         expect(row.getCell(3).value).to.equal(1)
+        expect(row.getCell(5).value).to.deep.equal({
+          formula: 'B1',
+          result: { error: '#NUM!' },
+        })
         expect(first.getCell('A1').value).to.deep.equal({ error: '#NUM!' })
         // the workbook itself stays as it is
         expect(ws.getCell('A1').value).to.deep.equal(value)
@@ -1206,8 +1220,8 @@ describe('Saving and loading', () => {
     rows.forEach((row) => {
       expect(row.getCell(1).value).to.be.true()
       expect(row.getCell(2).value).to.be.false()
+      expect(row.getCell(3).result).to.be.false()
     })
-    expect(rows[0].getCell(3).result).to.be.false()
   })
 
   it('keeps the array formulas of a table', async () => {
