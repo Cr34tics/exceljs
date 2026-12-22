@@ -324,6 +324,35 @@ describe('Cell', () => {
     expect(c1.type).to.equal(Enums.ValueType.Formula)
     expect(c1.formulaType).to.equal(Enums.FormulaType.Shared)
     expect(c1.formula).to.equal('B1+1')
+
+    // of the cell with the formula as it is now, also through another cell
+    const d1 = sheetMock.getCell('D1')
+    d1.value = { sharedFormula: 'C1' }
+    b1.value = { formula: 'A1*2' }
+    expect(c1.formula).to.equal('B1*2')
+    expect(d1.formula).to.equal('C1*2')
+    b1.value = 5
+    expect(c1.formula).to.be.undefined()
+  })
+
+  it('keeps results of 0, false and empty text in the value', () => {
+    const a1 = sheetMock.getCell('A1')
+    ;[0, false, ''].forEach((result) => {
+      a1.value = { formula: 'B1', result }
+      expect(a1.value).to.deep.equal({ formula: 'B1', result })
+    })
+  })
+
+  it('has no formula if cells share it in a circle', () => {
+    const a1 = sheetMock.getCell('A1')
+    const b1 = sheetMock.getCell('B1')
+
+    a1.value = { sharedFormula: 'A1' }
+    expect(a1.formula).to.be.undefined()
+
+    a1.value = { sharedFormula: 'B1' }
+    b1.value = { sharedFormula: 'A1' }
+    expect(a1.formula).to.be.undefined()
   })
 
   it('escapes dangerous html', () => {
