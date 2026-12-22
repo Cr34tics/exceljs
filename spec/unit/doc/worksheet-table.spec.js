@@ -212,5 +212,42 @@ describe('Worksheet', () => {
 
       checkTable('A1', ws, newValues)
     })
+
+    // GHSA-qjfh-3mh9-356v
+    describe('escapes the name of a column in the formula of its total', () => {
+      const functions = {
+        average: 101,
+        countNums: 102,
+        count: 103,
+        max: 104,
+        min: 105,
+        stdDev: 106,
+        var: 107,
+        sum: 109,
+      }
+      Object.entries(functions).forEach(([totalsRowFunction, number]) => {
+        it(totalsRowFunction, () => {
+          const ws = new Excel.Workbook().addWorksheet('blort')
+          ws.addTable({
+            name: 'T',
+            ref: 'A1',
+            totalsRow: true,
+            columns: [
+              { name: 'Id' },
+              { name: "It's [x] #1 @2", totalsRowFunction },
+              { name: 2024, totalsRowFunction },
+            ],
+            rows: [['a', 1, 2]],
+          })
+          expect(ws.getCell('B1').value).to.equal("It's [x] #1 @2")
+          expect(ws.getCell('B3').formula).to.equal(
+            `SUBTOTAL(${number},T[It''s '[x'] '#1 '@2])`,
+          )
+          expect(ws.getCell('C3').formula).to.equal(
+            `SUBTOTAL(${number},T[2024])`,
+          )
+        })
+      })
+    })
   })
 })
