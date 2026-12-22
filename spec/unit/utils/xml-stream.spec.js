@@ -21,6 +21,15 @@ describe('XmlStream', () => {
     )
   })
 
+  it('Leaves out attributes that are undefined or null', () => {
+    const xmlStream = new XmlStream()
+
+    xmlStream.openNode('root', { a: undefined, b: null, c: 0, d: '' })
+    xmlStream.addAttribute('e', null)
+    xmlStream.closeNode()
+    expect(xmlStream.xml).to.equal('<root c="0" d=""/>')
+  })
+
   it('Writes text in XML doc', () => {
     const xmlStream = new XmlStream()
 
