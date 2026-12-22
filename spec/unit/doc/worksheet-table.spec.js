@@ -248,9 +248,85 @@ describe('Worksheet', () => {
       expect(ws.getTable('A')).to.equal(a)
       expect(ws.getTable('B')).to.equal(b)
 
+      const other = ws.workbook.addWorksheet('other').addTable({
+        name: 'O',
+        displayName: 'P',
+        ref: 'A1',
+        columns: [{ name: 'x' }],
+        rows: [],
+      })
+      ;['a', 'o', 'P'].forEach((name) => {
+        expect(() => {
+          b.name = name
+        }).to.throw('Table name already exists')
+        expect(() => {
+          b.displayName = name
+        }).to.throw('Table name already exists')
+      })
+      other.name = 'p'
+      expect(ws.workbook.getWorksheet('other').getTable('p')).to.equal(other)
+
       ws.removeTable('A')
       a.name = 'C'
       expect(ws.getTable('C')).to.be.undefined()
+    })
+
+    it('leaves other cells alone when it changes again', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const table = ws.addTable({
+        name: 'T',
+        ref: 'A1',
+        columns: [{ name: 'x' }, { name: 'y' }],
+        rows: [[1, 2]],
+      })
+      table.ref = 'C1'
+      table.commit()
+      table.ref = 'E1'
+      table.commit()
+      expect(ws.getRow(1).values).to.deep.equal([, , , , , 'x', 'y'])
+
+      table.removeColumns(1)
+      table.commit()
+      ws.getCell('F1').value = 'mine'
+      table.addRow([3])
+      table.commit()
+      expect(ws.getCell('F1').value).to.equal('mine')
+      expect(ws.getCell('E3').value).to.equal(3)
+    })
+
+    it('has one empty row if it has no rows', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const add = (options) =>
+        ws.addTable({ columns: [{ name: 'x' }], rows: [], ...options })
+      const table = add({ name: 'T', ref: 'A1', totalsRow: true })
+      expect(table.model.tableRef).to.equal('A1:A3')
+      expect(table.model.autoFilterRef).to.equal('A1:A2')
+      expect(ws.getCell('A3').value).to.equal('Total')
+      const { model } = add({ name: 'U', ref: 'C1', headerRow: false })
+      expect(model.tableRef).to.equal('C1:C1')
+
+      table.addRow([1])
+      table.addRow([2])
+      table.commit()
+      expect(ws.getColumn(1).values).to.deep.equal([, 'x', 1, 2, 'Total'])
+      table.removeRows(0, 2)
+      table.commit()
+      expect(ws.getColumn(1).values).to.deep.equal([, 'x', , 'Total'])
+    })
+
+    it('says that a row has more values than the table has columns', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const add = (row) =>
+        ws.addTable({
+          name: 'T',
+          ref: 'A1',
+          columns: [{ name: 'x' }],
+          rows: [row],
+        })
+      expect(() => add([1, 2])).to.throw(
+        'Table T has a row with more values than columns',
+      )
+      add([1])
     })
 
     it('has a label or a function in the first total', () => {
