@@ -105,6 +105,41 @@ describe('Workbook', () => {
       ])
     })
 
+    it('takes blank cells, formulas, links and cells beside the table', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const source = workbook.addWorksheet('Sheet1')
+      source.addRows([
+        ['A', 'B', 'C'],
+        [{ formula: '"x"', result: 'x' }, 'b', { formula: '1+1', result: 2 }],
+        [{ text: 'y', hyperlink: 'http://x.y/' }, 'b', null, 'a remark'],
+        [],
+        [{ richText: [{ text: 'x' }] }, null, { error: '#N/A' }],
+      ])
+      workbook.addWorksheet('Sheet2').addPivotTable({
+        sourceSheet: source,
+        rows: ['A'],
+        columns: ['B'],
+        values: ['C'],
+        metric: 'sum',
+      })
+      const files = unzipSync(new Uint8Array(await workbook.xlsx.writeBuffer()))
+
+      const [records, definition] = PIVOT_TABLE_FILEPATHS.map((filepath) =>
+        Buffer.from(files[filepath]).toString(),
+      )
+      expect(records.match(/<[xnsm] ?[^>]*>/g)).to.deep.equal([
+        ...['<x v="0" />', '<x v="0" />', '<n v="2" />'],
+        ...['<x v="1" />', '<x v="0" />', '<m />'],
+        ...['<x v="2" />', '<x v="1" />', '<m />'],
+        ...['<x v="0" />', '<x v="1" />', '<s v="#N/A" />'],
+      ])
+      expect(definition.match(/<[sm] [^>]*>/g)).to.deep.equal([
+        ...['<s v="x" />', '<s v="y" />', '<m />'],
+        ...['<s v="b" />', '<m />'],
+      ])
+      expect(definition).to.include('<sharedItems containsBlank="1" count="3">')
+    })
+
     it('if pivot table NOT added, then certain xml and rels files are not added', () => {
       const workbook = new ExcelJS.Workbook()
 
