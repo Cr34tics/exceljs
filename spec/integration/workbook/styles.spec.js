@@ -351,6 +351,50 @@ describe('Workbook', () => {
         expect(ws2.getCell('A2').numFmt).to.equal('0.000')
         expect(ws2.getCell('B2').numFmt).to.equal('0.0')
       })
+
+      it('are saved again if they are empty', async () => {
+        const numFmt = { id: 164, formatCode: '' }
+        const wb = createTable([
+          { name: 'a', style: { numFmt } },
+          { name: 'b' },
+        ])
+
+        const wb2 = await saveAndLoad(wb)
+        expect(getColumns(wb2)[0].style.numFmt).to.deep.equal(numFmt)
+        expect(wb2.getWorksheet('blort').getCell('A2').numFmt).to.be.undefined()
+      })
+    })
+
+    it('of conditional formats stay apart if they share a style object', async () => {
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: TEST_XLSX_FILE_NAME,
+        useStyles: true,
+      })
+      const style = { font: {} }
+      ;[undefined, '0.0', '0.000'].forEach((numFmt, i) => {
+        style.numFmt = numFmt
+        style.font.size = 10 + i
+        const ws = wb.addWorksheet()
+        ws.addConditionalFormatting({
+          ref: 'A1',
+          rules: [{ type: 'expression', formulae: ['TRUE'], style }],
+        })
+        ws.commit()
+      })
+      await wb.commit()
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.readFile(TEST_XLSX_FILE_NAME)
+      const styles = wb2.worksheets.map(
+        (ws) => ws.conditionalFormattings[0].rules[0].style,
+      )
+      expect(styles.map(({ numFmt }) => numFmt)).to.deep.equal([
+        null,
+        { id: 164, formatCode: '0.0' },
+        { id: 165, formatCode: '0.000' },
+      ])
+      expect(styles.map(({ font }) => font.size)).to.deep.equal([10, 11, 12])
+      expect(style).to.deep.equal({ font: { size: 12 }, numFmt: '0.000' })
     })
   })
 })
