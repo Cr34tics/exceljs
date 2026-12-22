@@ -1199,6 +1199,21 @@ export interface ContainsTextRuleType extends ConditionalFormattingBaseRule {
   text?: string
 }
 
+/**
+ * Rules that are written as they are in a file, with a formula for the text ones
+ */
+export interface OtherRuleType extends ConditionalFormattingBaseRule {
+  type:
+    | 'beginsWith'
+    | 'endsWith'
+    | 'notContainsText'
+    | 'duplicateValues'
+    | 'uniqueValues'
+  operator?: 'beginsWith' | 'endsWith' | 'notContains'
+  text?: string
+  formulae?: any[]
+}
+
 export interface TimePeriodRuleType extends ConditionalFormattingBaseRule {
   type: 'timePeriod'
   timePeriod?: TimePeriodTypes
@@ -1226,6 +1241,7 @@ export type ConditionalFormattingRule =
   | ColorScaleRuleType
   | IconSetRuleType
   | ContainsTextRuleType
+  | OtherRuleType
   | TimePeriodRuleType
   | DataBarRuleType
 

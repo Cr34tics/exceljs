@@ -152,7 +152,7 @@ const expectations = [
       text: 'a")),HYPERLINK("http://evil","x',
     },
     xml: `
-      <cfRule type="containsText" dxfId="1" priority="1">
+      <cfRule type="containsText" dxfId="1" priority="1" text="a&quot;)),HYPERLINK(&quot;http://evil&quot;,&quot;x">
         <formula>NOT(ISERROR(SEARCH("a"")),HYPERLINK(""http://evil"",""x",A1)))</formula>
       </cfRule>
     `,
@@ -172,8 +172,28 @@ const expectations = [
       text: 2024,
     },
     xml: `
-      <cfRule type="containsText" dxfId="1" priority="1">
+      <cfRule type="containsText" dxfId="1" priority="1" text="2024">
         <formula>NOT(ISERROR(SEARCH("2024",A1)))</formula>
+      </cfRule>
+    `,
+    tests: ['render'],
+  },
+  {
+    title: 'Contains Text in whole columns',
+    create() {
+      return new CfRuleXform()
+    },
+    preparedModel: {
+      type: 'containsText',
+      operator: 'containsText',
+      ref: '$C:$D',
+      dxfId: 1,
+      priority: 1,
+      text: 'x',
+    },
+    xml: `
+      <cfRule type="containsText" dxfId="1" priority="1" text="x">
+        <formula>NOT(ISERROR(SEARCH("x",C1)))</formula>
       </cfRule>
     `,
     tests: ['render'],

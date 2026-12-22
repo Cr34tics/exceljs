@@ -3,6 +3,7 @@ const { load, patch, read } = require('../utils/patch-xlsx')
 const ExcelJS = verquire('exceljs')
 
 const WORKBOOK = 'xl/workbook.xml'
+const SHEET = 'xl/worksheets/sheet1.xml'
 
 const write = async (fill) => {
   const workbook = new ExcelJS.Workbook()
@@ -71,6 +72,42 @@ describe('Round trips', () => {
       expect(await readArea(['OFFSET(S!$A$1,0,0,2,2)'])).to.be.undefined()
       expect(await readArea(['S!$ANaN:$CNaN'])).to.be.undefined()
       expect(await readArea(['S!#REF!'])).to.be.undefined()
+    })
+  })
+
+  describe('conditional formats', () => {
+    const FORMAT = /<conditionalFormatting.*<\/conditionalFormatting>/
+
+    ;[
+      '<cfRule type="containsText" dxfId="0" priority="1" text="x"><formula>NOT(ISERROR(SEARCH(&quot;x&quot;,A1)))</formula></cfRule>',
+      '<cfRule type="notContainsText" dxfId="0" priority="1" operator="notContains" text="x"><formula>ISERROR(SEARCH(&quot;x&quot;,A1))</formula></cfRule>',
+      '<cfRule type="beginsWith" dxfId="0" priority="1" operator="beginsWith" text="x"><formula>LEFT(A1,1)=&quot;x&quot;</formula></cfRule>',
+      '<cfRule type="endsWith" dxfId="0" priority="1" operator="endsWith" text="x"><formula>RIGHT(A1,1)=&quot;x&quot;</formula></cfRule>',
+      '<cfRule type="duplicateValues" dxfId="0" priority="1"/>',
+      '<cfRule type="uniqueValues" dxfId="0" priority="1"/>',
+    ].forEach((rule) => {
+      it(`keeps ${rule.match(/type="(\w+)"/)[1]}`, async () => {
+        const format = `<conditionalFormatting sqref="A1:A3">${rule}</conditionalFormatting>`
+        const buffer = patch(
+          await write((workbook) => {
+            workbook.addWorksheet('S').addConditionalFormatting({
+              ref: 'A1:A3',
+              rules: [
+                {
+                  type: 'expression',
+                  formulae: ['TRUE'],
+                  style: { font: { bold: true } },
+                },
+              ],
+            })
+          }),
+          SHEET,
+          FORMAT,
+          format,
+        )
+        const saved = await (await load(buffer)).xlsx.writeBuffer()
+        expect(read(saved, SHEET).match(FORMAT)[0]).to.equal(format)
+      })
     })
   })
 })
