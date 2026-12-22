@@ -94,6 +94,10 @@ describe('Round trips', () => {
       expect(await readArea(['S!$A1:$B2', 'S!$D4:$E5'])).to.equal(
         'A1:B2&&D4:E5',
       )
+      // the program passed '$A$1:$B$2' and 'D4: E5'
+      expect(await readArea(['S!$$A$1:$$B$2', 'S!$D4:$ E5'])).to.equal(
+        'A1:B2&&D4:E5',
+      )
       expect(await readArea(['OFFSET(S!$A$1,0,0,2,2)'])).to.be.undefined()
       expect(await readArea(['S!$ANaN:$CNaN'])).to.be.undefined()
       expect(await readArea(['S!#REF!'])).to.be.undefined()

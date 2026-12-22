@@ -63,6 +63,9 @@ describe('DefinedNameXform', () => {
       ["'a, ''b'''!$A$1", 'Bl\u00e4tter!$B$2'],
     ],
     ['S!$A$1,S!#REF!', ['S!$A$1']],
+    // earlier versions put a $ before each part of a print area or title
+    ["'a$$ b'!$$A$1:$ B2", ["'a$$ b'!$A$1:$B2"]],
+    ['S!$$A:$$B,S!$$1:$$2', ['S!$A:$B', 'S!$1:$2']],
   ].forEach(([text, ranges]) => {
     it(`reads the ranges of ${text}`, () => {
       expect(parse(text)).to.deep.equal(ranges)
