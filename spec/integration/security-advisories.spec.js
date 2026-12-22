@@ -134,4 +134,24 @@ describe('Security advisories', () => {
       { error: '#N/A' },
     ])
   })
+
+  describe('GHSA-xc5x-w9vh-g5g5: unreadable creation date', () => {
+    ;['garbage', ''].forEach((date) => {
+      it(`writes a workbook created "${date}"`, async () => {
+        const workbook = await load(
+          patch(
+            await createWorkbook().xlsx.writeBuffer(),
+            'docProps/core.xml',
+            /(?<=<dcterms:created [^>]*>)[^<]+/,
+            date,
+          ),
+        )
+        expect(workbook.created).to.be.undefined()
+
+        const workbook2 = await load(await workbook.xlsx.writeBuffer())
+        expect(workbook2.created).to.be.a('date')
+        expect(workbook2.getWorksheet('Sheet').getCell('A1').value).to.equal(1)
+      })
+    })
+  })
 })
