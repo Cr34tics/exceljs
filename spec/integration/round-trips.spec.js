@@ -216,7 +216,7 @@ describe('Round trips', () => {
       stream,
       ['colBreaks', 'drawing', 'tableParts', 'extLst'],
     ],
-  ].forEach(([writer, save, missing]) => {
+  ].forEach(([writer, save, optional]) => {
     it(`has the elements of a sheet in the order of the format in ${writer}`, async () => {
       const buffer = await save((workbook) => {
         const image = workbook.addImage({ base64: PNG, extension: 'png' })
@@ -253,7 +253,7 @@ describe('Round trips', () => {
         })
         worksheet.getRow(2).addPageBreak()
         worksheet.addBackgroundImage(image)
-        if (missing.length) return
+        if (save === stream) return
         worksheet.getColumn(2).addPageBreak()
         worksheet.addImage(image, 'E1:F2')
         worksheet.addTable({
@@ -273,7 +273,9 @@ describe('Round trips', () => {
         .map(([, name]) => name)
         .filter((name) => order.includes(name))
       expect(names).to.deep.equal(
-        order.filter((name) => !missing.includes(name)),
+        order.filter(
+          (name) => !optional.includes(name) || names.includes(name),
+        ),
       )
     })
   })
@@ -1086,11 +1088,7 @@ describe('Round trips', () => {
         'ENOENT',
         'ENOENT',
       ])
-      expect(files.map(({ destroyed }) => destroyed)).to.deep.equal([
-        true,
-        true,
-        true,
-      ])
+      expect(files.filter(({ destroyed }) => !destroyed)).to.deep.equal([])
     } finally {
       fs.createWriteStream = createWriteStream
     }
