@@ -2389,8 +2389,8 @@ export namespace stream {
        *
        * A stream given as `input` is yours to close after an error or an early
        * stop. After a complete read it runs on to its end, discarding what
-       * follows the archive; a Node.js duplex stream that isn't a `Transform`
-       * (a socket) is left paused there instead.
+       * follows the archive; a duplex stream that isn't a `Transform` (a
+       * socket) is left paused there instead.
        */
       read(
         input?: string | import('stream').Stream | null,

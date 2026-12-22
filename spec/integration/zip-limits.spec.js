@@ -1,9 +1,12 @@
 const { execFileSync } = require('child_process')
 const fs = require('fs')
+const http = require('http')
+const net = require('net')
 const os = require('os')
 const path = require('path')
 const { Duplex, PassThrough, Readable, Stream } = require('stream')
 const { strToU8, unzipSync, zipSync } = require('fflate')
+const readableStream = require('stream-browserify')
 const {
   rezip,
   incompressible,
@@ -2791,6 +2794,21 @@ describe('zip decompression limits', function () {
       await withinTime(ended, 'the input')
     })
 
+    it("leaves what follows the archive on another package's duplex stream", async () => {
+      // readable-stream's, which many packages build on: not a Node Duplex
+      const input = new readableStream.Duplex({
+        read() {},
+        write: (chunk, encoding, callback) => callback(),
+      })
+      expect(input).to.not.be.an.instanceOf(Duplex)
+      input.push(small)
+      expect(await streamRead(input)).to.equal(1)
+      await promiseImmediate()
+      input.push('answer')
+      await promiseImmediate()
+      expect(String(input.read())).to.equal('answer')
+    })
+
     it('reads a duplex stream that closes once it has sent the archive', async () => {
       // its writable side, which the reader has no part in, never finishes
       const input = new Duplex({
@@ -2833,7 +2851,59 @@ describe('zip decompression limits', function () {
       input.destroy()
       const error = await rejectionOf(withinTime(reading, 'the read'))
       expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
-      expect(error.message).to.match(/FILE_ENDED/)
+      expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
+    })
+
+    it('reads an input that fails or closes once all its data has arrived', async () => {
+      const readFailing = (data, error) => {
+        const input = new Readable({ read() {} })
+        for (let i = 0; i < data.length; i += 1000) {
+          input.push(data.subarray(i, i + 1000))
+        }
+        input.push(null)
+        // with most of it still to be read
+        const reading = streamRead(input)
+        promiseImmediate().then(() => input.destroy(error))
+        return withinTime(reading, 'the read')
+      }
+      const left = new Error('the client left')
+      expect(await readFailing(large, left)).to.equal(5000)
+      expect(await readFailing(large)).to.equal(5000)
+      // an archive that is cut off all the same fails with the input's error
+      const cut = large.subarray(0, large.length - 100)
+      expect(await rejectionOf(readFailing(cut, left))).to.equal(left)
+      const closed = await rejectionOf(readFailing(cut))
+      expect(closed.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
+    })
+
+    it("reads an HTTP upload whose client doesn't wait for the answer", async () => {
+      const server = http.createServer()
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const readUpload = (data, length = data.length) => {
+        const reading = new Promise((resolve, reject) => {
+          server.once('request', (request) => {
+            streamRead(request).then(resolve, reject)
+          })
+        })
+        const client = net.connect(server.address().port, '127.0.0.1')
+        client.write(
+          `POST / HTTP/1.1\r\nHost: a\r\nContent-Length: ${length}\r\n\r\n`,
+        )
+        client.end(data)
+        return withinTime(reading, 'the read')
+      }
+      try {
+        expect(await readUpload(small)).to.equal(1)
+        expect(await readUpload(streamedLayout(large))).to.equal(5000)
+        // one that is cancelled
+        const error = await rejectionOf(
+          readUpload(small.subarray(0, small.length - 30), small.length),
+        )
+        expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+        expect(error.code).to.equal('ECONNRESET')
+      } finally {
+        server.close()
+      }
     })
 
     it('reads an HTTP/2 upload that was answered first', async () => {
@@ -3801,6 +3871,19 @@ describe('zip decompression limits', function () {
         }),
       )
       await Promise.all(reads)
+    })
+
+    it('lets an input that feeds another stream flow on after an error it survives', async () => {
+      const { input } = pacedInput(large)
+      // it comes while the reader has the input wait
+      input.once('pause', () => input.emit('error', new Error('a warning')))
+      const copy = new PassThrough()
+      const copied = copy.toArray()
+      input.pipe(copy)
+      const error = await rejectionOf(streamRead(input))
+      expect(error && error.message).to.equal('a warning')
+      const copies = await withinTime(copied, 'the copy')
+      expect(Buffer.concat(copies).equals(large)).to.equal(true)
     })
 
     it('lets go of an input once it has the whole archive, however far behind the consumer is', async () => {
