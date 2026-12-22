@@ -50,6 +50,13 @@ describe('XmlStream', () => {
     xmlStream.closeNode()
     expect(xmlStream.xml).to.equal('<root><l1>&lt;escape this!&gt;</l1></root>')
   })
+  it('white space in attributes is escaped, in text not', () => {
+    const xmlStream = new XmlStream()
+    xmlStream.openNode('root', { a: 'a \t\r\nb' })
+    xmlStream.writeText('a\nb')
+    xmlStream.closeNode()
+    expect(xmlStream.xml).to.equal('<root a="a &#9;&#13;&#10;b">a\nb</root>')
+  })
   it('attributes are escaped', () => {
     const xmlStream = new XmlStream()
 

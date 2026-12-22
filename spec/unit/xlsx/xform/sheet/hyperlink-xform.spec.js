@@ -16,6 +16,18 @@ const expectations = [
     tests: ['render', 'renderIn', 'parse'],
   },
   {
+    title: 'Tip of two lines',
+    create() {
+      return new HyperlinkXform()
+    },
+    preparedModel: { address: 'B6', rId: 'rId1', tooltip: 'one\ntwo' },
+    get parsedModel() {
+      return this.preparedModel
+    },
+    xml: '<hyperlink ref="B6" r:id="rId1" tooltip="one&#10;two"/>',
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
     title: 'Internal Link',
     create() {
       return new HyperlinkXform()

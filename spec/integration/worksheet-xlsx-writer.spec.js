@@ -1,3 +1,6 @@
+const { PassThrough } = require('stream')
+const consumers = require('stream/consumers')
+
 const testutils = require('../utils/index')
 
 const ExcelJS = verquire('exceljs')
@@ -62,6 +65,25 @@ describe('WorksheetWriter', () => {
 
       expect(ws.getCell('C2').value.formula).to.equal('D1')
       expect(ws.getCell('C2').value.result).to.equal(now)
+    })
+
+    it('stores the tips of hyperlinks', async () => {
+      const stream = new PassThrough()
+      const written = consumers.buffer(stream)
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+      const value = {
+        text: 'www.google.com',
+        hyperlink: 'http://www.google.com',
+        tooltip: 'Search the web\nwith Google',
+      }
+      wb.addWorksheet('blort').getCell('A1').value = value
+      await wb.commit()
+
+      const loaded = new ExcelJS.Workbook()
+      await loaded.xlsx.load(await written)
+      expect(loaded.getWorksheet('blort').getCell('A1').value).to.deep.equal(
+        value,
+      )
     })
 
     it('stores shared string values properly', () => {

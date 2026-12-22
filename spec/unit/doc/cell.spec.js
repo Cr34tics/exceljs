@@ -200,12 +200,19 @@ describe('Cell', () => {
     expect(a1.master).to.equal(a1)
   })
 
-  it('takes a hyperlink with an empty text', () => {
+  ;['', 0, undefined].forEach((text) => {
+    it(`takes a hyperlink with the text ${JSON.stringify(text)}`, () => {
+      const a1 = sheetMock.getCell('A1')
+      a1.value = { text, hyperlink: 'http://www.link.com' }
+      expect(a1.type).to.equal(Enums.ValueType.Hyperlink)
+      expect(a1.text).to.equal(text)
+      expect(a1.hyperlink).to.equal('http://www.link.com')
+    })
+  })
+  it('takes the index of the first shared string', () => {
     const a1 = sheetMock.getCell('A1')
-    a1.value = { text: '', hyperlink: 'http://www.link.com' }
-    expect(a1.type).to.equal(Enums.ValueType.Hyperlink)
-    expect(a1.text).to.equal('')
-    expect(a1.hyperlink).to.equal('http://www.link.com')
+    a1.value = { sharedString: 0 }
+    expect(a1.type).to.equal(Enums.ValueType.SharedString)
   })
   it('upgrades from string to hyperlink', () => {
     sheetMock.getRow(1)

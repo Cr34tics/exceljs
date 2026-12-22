@@ -22,7 +22,7 @@ const fakeStyles = {
 }
 
 const fakeHyperlinkMap = {
-  H1: 'http://www.foo.com',
+  H1: { target: 'http://www.foo.com', tooltip: 'Foo' },
 }
 
 const expectations = [
@@ -346,6 +346,7 @@ const expectations = [
       type: Enums.ValueType.Hyperlink,
       text: 'www.foo.com',
       hyperlink: 'http://www.foo.com',
+      tooltip: 'Foo',
     },
     tests: ['prepare', 'render', 'renderIn', 'parse', 'reconcile'],
     options: {
