@@ -1487,13 +1487,13 @@ style property.
 The following table defines the properties supported within each table
 column.
 
-| Column Property   | Description                                     | Required | Default Value |
-| ----------------- | ----------------------------------------------- | -------- | ------------- |
-| name              | The name of the column, also used in the header | Y        |               |
-| filterButton      | Switches the filter control in the header       | N        | false         |
-| totalsRowLabel    | Label to describe the totals row (first column) | N        | 'Total'       |
-| totalsRowFunction | Name of the totals function                     | N        | 'none'        |
-| totalsRowFormula  | Optional formula for custom functions           | N        |               |
+| Column Property   | Description                                     | Required | Default Value                                 |
+| ----------------- | ----------------------------------------------- | -------- | --------------------------------------------- |
+| name              | The name of the column, also used in the header | Y        |                                               |
+| filterButton      | Switches the filter control in the header       | N        | false                                         |
+| totalsRowLabel    | Label to describe the totals row (first column) | N        | 'Total', if the column has no totals function |
+| totalsRowFunction | Name of the totals function                     | N        | 'none'                                        |
+| totalsRowFormula  | Optional formula for custom functions           | N        |                                               |
 
 ### Totals Functions[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2098,6 +2098,8 @@ worksheet.addConditionalFormatting({
 
 Rules of the types beginsWith, endsWith, notContainsText, duplicateValues and uniqueValues in a file are kept as they are.
 
+A rule with `stopIfTrue: true` keeps the rules with a lower priority from being applied to a cell that it matches.
+
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->
 
 | Field    | Optional | Default      | Description                                                                                                           |
@@ -2553,6 +2555,7 @@ const worksheet = await workbook.csv.readFile(filename, options)
 ```
 
 The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
+With `parserOptions.headers`, the values of a row are in the order of the headers. With `headers: true`, the first line has the headers and isn't added to the worksheet.
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
 Please refer to the fast-csv README.md for details.
 

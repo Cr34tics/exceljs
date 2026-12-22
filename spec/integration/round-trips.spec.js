@@ -1,5 +1,6 @@
-const { PassThrough, Readable } = require('stream')
-const { unzipSync } = require('fflate')
+const fs = require('fs')
+const { PassThrough, Readable, Writable } = require('stream')
+const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const { load, patch, read } = require('../utils/patch-xlsx')
 
@@ -136,6 +137,40 @@ describe('Round trips', () => {
       ])
     })
 
+    it('leaves out the names of a sheet that is gone', async () => {
+      const workbook = new ExcelJS.Workbook()
+      ;['a', 'b'].forEach((name) => {
+        workbook.addWorksheet(name).getCell('A1').name = 'both'
+      })
+      workbook.getWorksheet('b').getCell('A2').name = 'one'
+      workbook.removeWorksheet('b')
+      const names = async () =>
+        (await load(await workbook.xlsx.writeBuffer())).definedNames.model
+      expect(await names()).to.deep.equal([
+        { name: 'both', ranges: ['a!$A$1'] },
+      ])
+
+      workbook.addWorksheet('B')
+      expect(await names()).to.deep.equal([
+        { name: 'both', ranges: ['a!$A$1', 'b!$A$1'] },
+        { name: 'one', ranges: ['b!$A$2'] },
+      ])
+    })
+
+    it('keeps the name of a cell on several sheets', async () => {
+      const buffer = patch(
+        await write((workbook) => {
+          workbook.addWorksheet('a').getCell('A1').name = 'x'
+          workbook.addWorksheet('b')
+        }),
+        WORKBOOK,
+        />a!\$A\$1</,
+        '>a:b!$A$1<',
+      )
+      const saved = await (await load(buffer)).xlsx.writeBuffer()
+      expect(read(saved, WORKBOOK)).to.contain('>&apos;a:b&apos;!$A$1<')
+    })
+
     it('keeps the names of cells on a sheet with commas in its name', async () => {
       const workbook = await load(
         await write((wb) => {
@@ -193,6 +228,8 @@ describe('Round trips', () => {
       '<cfRule type="endsWith" dxfId="0" priority="1" operator="endsWith" text="x"><formula>RIGHT(A1,1)=&quot;x&quot;</formula></cfRule>',
       '<cfRule type="duplicateValues" dxfId="0" priority="1"/>',
       '<cfRule type="uniqueValues" dxfId="0" priority="1"/>',
+      '<cfRule type="aboveAverage" dxfId="0" priority="1" stopIfTrue="1" equalAverage="1" stdDev="2"/>',
+      '<cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>A1</formula></cfRule>',
     ].forEach((rule) => {
       it(`keeps ${rule.match(/type="(\w+)"/)[1]}`, async () => {
         const format = `<conditionalFormatting sqref="A1:A3">${rule}</conditionalFormatting>`
@@ -219,11 +256,42 @@ describe('Round trips', () => {
     })
   })
 
+  describe('new conditional formats', () => {
+    const rule = async (writer, options) =>
+      read(
+        await writer((workbook) => {
+          workbook
+            .addWorksheet('S')
+            .addConditionalFormatting({ ref: 'A1', rules: [options] })
+        }),
+        SHEET,
+      ).match(/<cfRule.*<\/cfRule>/)[0]
+
+    it('need no operator and no text', async () => {
+      expect(await rule(write, { type: 'containsText' })).to.equal(
+        '<cfRule type="containsText" priority="1"><formula>NOT(ISERROR(SEARCH(&quot;&quot;,A1)))</formula></cfRule>',
+      )
+    })
+
+    it('can have a style that is not written', async () => {
+      expect(
+        await rule(stream, {
+          type: 'expression',
+          formulae: ['A1'],
+          style: { font: { bold: true } },
+        }),
+      ).to.equal(
+        '<cfRule type="expression" priority="1"><formula>A1</formula></cfRule>',
+      )
+    })
+  })
+
   describe('images', () => {
     const images = (buffer) =>
       Object.entries(unzipSync(buffer))
         .filter(([name]) => name.startsWith('xl/media/'))
         .map(([name, data]) => [name, Buffer.from(data).toString('base64')])
+        .sort()
 
     it('takes an extension with a dot', async () => {
       const workbook = await load(
@@ -236,6 +304,59 @@ describe('Round trips', () => {
         }),
       )
       expect(workbook.worksheets[0].getImages().length).to.equal(1)
+    })
+
+    it('can be in one cell', async () => {
+      const workbook = await load(
+        await write((wb) => {
+          const id = wb.addImage({ base64: PNG, extension: 'png' })
+          wb.addWorksheet('S').addImage(id, 'B2')
+        }),
+      )
+      const { tl, br } = workbook.worksheets[0].getImages()[0].range
+      expect([tl.col, tl.row, br.col, br.row]).to.deep.equal([1, 1, 2, 2])
+    })
+
+    it('can have any file name', async () => {
+      const name = 'image-1 (\u00e5).v2.png'
+      const parts = unzipSync(
+        await write((wb) => {
+          const id = wb.addImage({ base64: PNG, extension: 'png' })
+          wb.addWorksheet('S').addImage(id, 'B2:C3')
+        }),
+      )
+      const rels = 'xl/drawings/_rels/drawing1.xml.rels'
+      parts[`xl/media/${name}`] = parts['xl/media/image1.png']
+      delete parts['xl/media/image1.png']
+      parts[rels] = strToU8(strFromU8(parts[rels]).replace('image1.png', name))
+
+      const workbook = await load(zipSync(parts))
+      expect(images(await workbook.xlsx.writeBuffer())).to.deep.equal([
+        ['xl/media/image1.png', PNG],
+      ])
+    })
+
+    it('can be files and links in the streaming writer', async function () {
+      const file = './spec/out/round-trips.png'
+      const link = './spec/out/round-trips-link.png'
+      fs.mkdirSync('./spec/out', { recursive: true })
+      fs.writeFileSync(file, PNG, 'base64')
+      fs.rmSync(link, { force: true })
+      try {
+        fs.symlinkSync('round-trips.png', link)
+      } catch {
+        // Windows doesn't let everyone make links
+        this.skip()
+      }
+      const buffer = await stream((workbook) => {
+        ;[file, link].forEach((filename) => {
+          workbook.addImage({ filename, extension: 'png' })
+        })
+      })
+      expect(images(buffer)).to.deep.equal([
+        ['xl/media/image0.png', PNG],
+        ['xl/media/image1.png', PNG],
+      ])
     })
 
     it('decodes base64 in both writers', async () => {
@@ -323,6 +444,50 @@ describe('Round trips', () => {
       expect((await errorOf(csv.readFile('./spec'))).code).to.match(
         /^(EISDIR|EPERM|EACCES)$/,
       )
+    })
+  })
+
+  describe('CSV streams and headers', () => {
+    it('rejects if a stream closes before its end', async () => {
+      const { csv } = new ExcelJS.Workbook()
+      csv.workbook.addWorksheet('S').addRow([1])
+      const closing = (Stream) => {
+        const target = new Stream({ read() {}, write() {} })
+        setImmediate(() => target.destroy())
+        return target
+      }
+      const code = 'ERR_STREAM_PREMATURE_CLOSE'
+      expect((await errorOf(csv.read(closing(Readable)))).code).to.equal(code)
+      expect((await errorOf(csv.write(closing(Writable)))).code).to.equal(code)
+    })
+
+    it('leaves no sheet behind if it fails', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const source = new PassThrough()
+      source.write('a,a\n1,2\n')
+      const options = { sheetName: 'S', parserOptions: { headers: true } }
+      const error = await errorOf(workbook.csv.read(source, options))
+      expect(error.message).to.contain('Duplicate headers')
+      expect(workbook.worksheets).to.deep.equal([])
+
+      const worksheet = await workbook.csv.read(Readable.from(['1']), options)
+      source.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(workbook.worksheets).to.deep.equal([worksheet])
+    })
+
+    it('takes the headers of the parser', async () => {
+      const values = async (text, headers) => {
+        const worksheet = await new ExcelJS.Workbook().csv.read(
+          Readable.from([text]),
+          { parserOptions: { headers } },
+        )
+        return worksheet.getSheetValues().slice(1)
+      }
+      expect(await values('b,1\nx,2\n', true)).to.deep.equal([[, 'x', 2]])
+      expect(await values('x,-,2\n', ['b', undefined, '1'])).to.deep.equal([
+        [, 'x', 2],
+      ])
     })
   })
 
