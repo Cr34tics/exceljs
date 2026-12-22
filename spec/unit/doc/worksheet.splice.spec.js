@@ -42,6 +42,13 @@ describe('Worksheet', () => {
       expect(ws.actualColumnCount).to.equal(2)
     })
 
+    it('inserts more rows than a call can have arguments', () => {
+      ws.insertRows(6, new Array(150000).fill([6]))
+      expect(ws.rowCount).to.equal(150005)
+      ws.duplicateRow(5, 150000)
+      expect(ws.getCell('A150005').value).to.equal(5)
+    }).timeout(10000)
+
     it('takes a text for a number', () => {
       ws.spliceRows('2', '1')
       ws.duplicateRow('4')
