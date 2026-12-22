@@ -303,6 +303,16 @@ describe('Workbook', () => {
       ])
     })
 
+    it('leaves the names to a new sheet if a removed one gets another', () => {
+      const wb = new Excel.Workbook()
+      const removed = wb.addWorksheet('a')
+      wb.removeWorksheet('a')
+      wb.addWorksheet('a').getCell('A1').name = 'x'
+      removed.name = 'b'
+      expect(removed.name).to.equal('b')
+      expect(wb.definedNames.getRanges('x').ranges).to.deep.equal(['a!$A$1'])
+    })
+
     it('must be text in a model too', () => {
       const wb = new Excel.Workbook()
       const sheet = wb.addWorksheet('a').model
