@@ -622,7 +622,7 @@ describe('WorkbookWriter', () => {
       })
 
       // cells need useStyles, except for the format of dates
-      expect(ws2.getCell('A1').font).to.not.deep.equal(font)
+      expect(ws2.getCell('A1').font).to.be.undefined()
       expect(ws2.getCell('A2').numFmt).to.equal('mm-dd-yy')
     })
 

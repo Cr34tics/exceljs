@@ -2059,9 +2059,10 @@ If priority values are not specified for a given rule, ExcelJS will assign them
 in ascending order.
 
 Note: at present, only a subset of conditional formatting rules are supported.
-Specifically, only the formatting rules that do not require XML rendering
-inside an &lt;extLst&gt; element. This means that datasets and three specific
-icon sets (3Triangles, 3Stars, 5Boxes) are not supported.
+The streaming writer also leaves out everything that requires XML rendering
+inside an &lt;extLst&gt; element: custom icon sets, three specific icon sets
+(3Triangles, 3Stars, 5Boxes) and some properties of data bars, such as a solid
+fill.
 
 ```javascript
 // add a checkerboard pattern to A1:E7 based on row + col being even or odd
