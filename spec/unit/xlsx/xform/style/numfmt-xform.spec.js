@@ -35,13 +35,14 @@ const expectations = [
     ['yyyy\\-mm\\-dd\\ hh\\:mm', 'yyyy-mm-dd hh:mm'],
     ['\\+0;\\(0\\)', '+0;(0)'],
     ['0.--\\)', '0.--)'],
+    ['#\\ ?/?', '# ?/?'],
     ['dd\\.mm\\.yyyy', 'dd.mm.yyyy'],
     ['yyyy\\.mm\\.dd', 'yyyy.mm.dd'],
     ['[$-409]dddd\\,\\ mmmm\\ dd\\,\\ yyyy', '[$-409]dddd, mmmm dd, yyyy'],
     ['[$-411]ge\\.m\\.d', '[$-411]ge.m.d'],
     ['[$-411]ggg\\.e\\ aaa\\,\\ d', '[$-411]ggg.e aaa, d'],
     // a date, a percentage, a fraction, an exponent, a decimal point, a
-    // thousands separator and a third decimal place without it
+    // thousands separator, a third decimal place and another fraction without it
     ['0.0,,\\M', '0.0,,\\M'],
     ['0\\%', '0\\%'],
     ['00\\/00', '00\\/00'],
@@ -55,6 +56,8 @@ const expectations = [
     ['hh\\.mm\\.ss', 'hh\\.mm\\.ss'],
     ['#\\,0', '#\\,0'],
     ['0.--\\-', '0.--\\-'],
+    ['#\\-?/?', '#\\-?/?'],
+    ['0\\:\\ 0/8', '0\\: 0/8'],
     // any other character keeps it
     ['\\$#,##0', '\\$#,##0'],
     // a backslash that is text
