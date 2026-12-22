@@ -2141,12 +2141,14 @@ A rule with `stopIfTrue: true` keeps the rules with a lower priority from being 
 
 ### Above Average[⬆](#contents)<!-- Link generated with jump2header -->
 
-| Field        | Optional | Default      | Description                                              |
-| ------------ | -------- | ------------ | -------------------------------------------------------- |
-| type         |          |              | 'aboveAverage'                                           |
-| priority     | Y        | &lt;auto&gt; | determines priority ordering of styles                   |
-| aboveAverage | Y        | false        | if true, the rank field is a percentage, not an absolute |
-| style        |          |              | style structure to apply if the comparison returns true  |
+| Field        | Optional | Default      | Description                                                                    |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------ |
+| type         |          |              | 'aboveAverage'                                                                 |
+| priority     | Y        | &lt;auto&gt; | determines priority ordering of styles                                         |
+| aboveAverage | Y        | true         | if false, cells below the average match instead of those above it              |
+| equalAverage | Y        | false        | if true, cells that are equal to the average match too                         |
+| stdDev       | Y        |              | number of standard deviations that a cell has to be above or below the average |
+| style        |          |              | style structure to apply if the comparison returns true                        |
 
 ### Color Scale[⬆](#contents)<!-- Link generated with jump2header -->
 
