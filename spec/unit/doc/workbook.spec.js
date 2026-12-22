@@ -217,6 +217,26 @@ describe('Workbook', () => {
     expect(wb.getWorksheet(1) === sheet).to.equal(true)
   })
 
+  it('puts a new sheet last, also if it gets the id of a removed one', () => {
+    const wb = new Excel.Workbook()
+    ;['a', 'b', 'c'].forEach((name) => wb.addWorksheet(name))
+    expect(wb.getWorksheet().name).to.equal('a')
+    wb.removeWorksheet('a')
+    expect(wb.addWorksheet('d').id).to.equal(1)
+    expect(wb.worksheets.map(({ name }) => name)).to.deep.equal(['b', 'c', 'd'])
+  })
+
+  it('leaves out worksheets without a usable id in a model', () => {
+    const wb = new Excel.Workbook()
+    const sheet = wb.addWorksheet('a').model
+    const ids = [undefined, null, '', 'x', -1, 1.5, Infinity]
+    wb.model = {
+      ...wb.model,
+      worksheets: [sheet, ...ids.map((id) => ({ ...sheet, id }))],
+    }
+    expect(wb.worksheets.map(({ id }) => id)).to.deep.equal([1])
+  })
+
   describe('duplicateRows', () => {
     it('inserts duplicates', () => {
       const wb = new Excel.Workbook()

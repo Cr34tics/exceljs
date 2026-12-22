@@ -1,0 +1,82 @@
+const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+
+const ExcelJS = verquire('exceljs')
+
+// Public advisories of https://github.com/mateocallec/exceljs-hardened that need
+// a crafted file or a whole workbook. The unit specs name the others.
+
+// =============================================================================
+// Helpers
+
+const load = async (buffer) => {
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(buffer)
+  return workbook
+}
+
+// Replaces text in one part of an xlsx file
+const patch = (buffer, part, from, to) => {
+  const parts = unzipSync(buffer)
+  const xml = strFromU8(parts[part])
+  expect(xml).to.match(from)
+  parts[part] = strToU8(xml.replace(from, () => to))
+  return zipSync(parts)
+}
+
+const createWorkbook = () => {
+  const workbook = new ExcelJS.Workbook()
+  workbook.addWorksheet('Sheet').getCell('A1').value = 1
+  return workbook
+}
+
+// =============================================================================
+// Tests
+
+describe('Security advisories', () => {
+  describe('GHSA-9vv6-5g3h-prg5: huge sheet id', () => {
+    // From 4294967295 on, an id isn't an index of an array any more
+    ;[0, 50000000, 4294967295].forEach((id) => {
+      it(`reads and writes a sheet with the id ${id}`, async () => {
+        const workbook = await load(
+          patch(
+            await createWorkbook().xlsx.writeBuffer(),
+            'xl/workbook.xml',
+            /sheetId="1"/,
+            `sheetId="${id}"`,
+          ),
+        )
+        expect(workbook.worksheets.map(({ name }) => name)).to.deep.equal([
+          'Sheet',
+        ])
+        expect(workbook.getWorksheet().id).to.equal(id)
+        expect(workbook.getWorksheet('Sheet').id).to.equal(id)
+
+        workbook.addWorksheet('Another')
+        const workbook2 = await load(await workbook.xlsx.writeBuffer())
+        expect(
+          workbook2.worksheets.map(({ id: id2, name }) => [id2, name]),
+        ).to.deep.equal([
+          [id, 'Sheet'],
+          [1, 'Another'],
+        ])
+      })
+    })
+
+    it('leaves out sheets without a usable id, as before', async () => {
+      const workbook = createWorkbook()
+      ;['A', 'B', 'C'].forEach((name) => workbook.addWorksheet(name))
+      const crafted = [
+        [/sheetId="2"/, 'sheetId="abc"'],
+        [/sheetId="3"/, 'sheetId="-1"'],
+        // the worksheet is still in the file
+        [/<sheet sheetId="4"[^>]*>/, ''],
+      ].reduce(
+        (buffer, [from, to]) => patch(buffer, 'xl/workbook.xml', from, to),
+        await workbook.xlsx.writeBuffer(),
+      )
+      expect(
+        (await load(crafted)).worksheets.map(({ name }) => name),
+      ).to.deep.equal(['Sheet'])
+    })
+  })
+})
