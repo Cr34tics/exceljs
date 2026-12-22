@@ -39,6 +39,7 @@ const expectations = [
     ['yyyy\\.mm\\.dd', 'yyyy.mm.dd'],
     ['[$-409]dddd\\,\\ mmmm\\ dd\\,\\ yyyy', '[$-409]dddd, mmmm dd, yyyy'],
     ['[$-411]ge\\.m\\.d', '[$-411]ge.m.d'],
+    ['[$-411]ggg\\.e\\ aaa\\,\\ d', '[$-411]ggg.e aaa, d'],
     // a date, a percentage, a fraction, an exponent, a decimal point, a
     // thousands separator and a third decimal place without it
     ['0.0,,\\M', '0.0,,\\M'],
@@ -47,6 +48,7 @@ const expectations = [
     ['e\\-mm', 'e\\-mm'],
     ['0E\\+0', '0E\\+0'],
     ['0\\.0', '0\\.0'],
+    ['0_d\\.0', '0_d\\.0'],
     ['hh\\.mm\\.ss', 'hh\\.mm\\.ss'],
     ['#\\,0', '#\\,0'],
     ['0.--\\-', '0.--\\-'],
@@ -55,6 +57,7 @@ const expectations = [
     // a backslash that is text
     ['0\\\\-', '0\\\\-'],
     ['&quot;\\-&quot;0', '"\\-"0'],
+    ['0&quot;\\-', '0"\\-'],
     ['[$\\-411]0', '[$\\-411]0'],
     ['[$\\-411', '[$\\-411'],
   ].map(([xml, formatCode]) => ({
