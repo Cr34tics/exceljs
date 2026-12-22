@@ -913,5 +913,25 @@ describe('Worksheet', () => {
       expect(ws.columnCount).to.equal(6)
       expect(ws.actualColumnCount).to.equal(4)
     })
+
+    it('does not fail for a row number with a fraction', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      const row = ws.getRow(1)
+
+      ws.getRow(3.5)
+
+      expect(ws.lastRow).to.equal(row)
+    })
+
+    it('creates rows far apart below many others in no time', () => {
+      const wb = new Excel.Workbook()
+      const ws = wb.addWorksheet()
+
+      for (let row = 1; row <= 100000; row++) ws.getRow(row)
+      for (let row = 102000; row <= 1048000; row += 2000) ws.getRow(row)
+
+      expect(ws.rowCount).to.equal(1048000)
+      expect(ws.lastRow.number).to.equal(1048000)
+    })
   })
 })

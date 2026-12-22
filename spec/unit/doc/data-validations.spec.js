@@ -43,6 +43,14 @@ describe('DataValidations', () => {
       expect(ranges).to.deep.equal(['A51:J20000'])
     })
 
+    it('changes one cell of a small range', () => {
+      dv = new DataValidations({ 'A1:B2': big })
+      dv.add('B1', other)
+
+      expect(dv.find('A2')).to.equal(big)
+      expect(dv.model).to.deep.equal({ A1: big, B1: other, A2: big, B2: big })
+    })
+
     it('removes one cell', () => {
       dv.remove('A1')
 

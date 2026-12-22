@@ -142,6 +142,7 @@ describe('DefinedNames', () => {
       { name: 'ref', ranges: ['#REF!'] },
       { name: 'lower', ranges: ['Sheet3!$a$1:$b$200000'] },
       { name: 'lower cell', ranges: ['Sheet3!$c$3'] },
+      { name: 'row 0', ranges: ['Sheet3!$A$0:$B$2'] },
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ]
@@ -316,6 +317,14 @@ describe('DefinedNames', () => {
     expect(dn.model).to.deep.equal([{ name: 'n', ranges }])
   })
 
+  it('is not slow with large gaps between the cells', () => {
+    const dn = new DefinedNames()
+    dn.add('s!$A$1:$A$90000', 'n')
+    for (let row = 92000; row < 1000000; row += 2000) dn.add(`s!$A$${row}`, 'n')
+
+    expect(dn.getRanges('n').ranges).to.have.lengthOf(1 + 454)
+  })
+
   it('is not slow when each cell of a row loses its name', () => {
     const dn = new DefinedNames()
     dn.add('s!$A$1:$XFC$1', 'n')
@@ -400,5 +409,68 @@ describe('DefinedNames', () => {
       's!$B$1048576:$C$1048576',
     ])
     expect(dn.getRanges('last').ranges).to.deep.equal([])
+  })
+
+  it('keeps small ranges as ranges after 1,000,000 cells', () => {
+    const dn = new DefinedNames()
+    // 4 cells, and as many again and more for 4 rows
+    const made = { cells: 1000000 - 17 }
+    const ranges = ['s!$F$1:$F$4', 's!$B$2:$D$3', 's!$H$1']
+    dn._setModel([{ name: 'n', ranges }], made)
+
+    const cells = []
+    dn.forEach((name, { address }) => cells.push(address))
+    expect(cells).to.have.members(['F1', 'F2', 'F3', 'F4', 'H1'])
+    expect(dn.getNames('s!D3')).to.deep.equal(['n'])
+    expect(dn.getNames('s!E3')).to.deep.equal([])
+    expect(dn.getRanges('n').ranges).to.have.members(ranges)
+
+    dn.remove('s!C2', 'n')
+    expect(dn.getNames('s!C2')).to.deep.equal([])
+    dn.spliceRows('s', 1, 0, 1)
+    dn.spliceColumns('s', 5, 1, 0)
+    expect(dn.getRanges('n').ranges).to.have.members([
+      's!$E$2:$E$5',
+      's!$B$3:$B$4',
+      's!$D$3:$D$4',
+      's!$C$4',
+      's!$G$2',
+    ])
+  })
+
+  it('counts the cells of all names', () => {
+    const dn = new DefinedNames()
+    // whole rows get no cells, so they don't count
+    const rows = Array.from(Array(10).keys(), (i) => ({
+      name: `rows${i}`,
+      ranges: ['s!$1:$6'],
+    }))
+    dn.model = [
+      ...rows,
+      { name: 'a', ranges: ['s!$A$1:$A$99999', 's!$B$1:$B$99999'] },
+      { name: 'b', ranges: ['s!$C$1:$C$99999'] },
+    ]
+
+    const names = new Set()
+    dn.forEach((name) => names.add(name))
+    expect([...names]).to.deep.equal(['a'])
+    expect(dn.getNames('s!C99999')).to.deep.equal(['b'])
+  })
+
+  it('has a name for a great many small ranges and cells', function () {
+    this.timeout(5000)
+    const dn = new DefinedNames()
+    const each = (count, range) => Array.from(Array(count).keys(), range)
+    const ranges = [
+      ...each(40000, (i) => `s!$A$${i + 1}:$B$${i + 1}`),
+      ...each(20000, (i) => `s!$D$${i + 1}`),
+      // no cells, because the column is not a letter from A to Z
+      ...each(5000, (i) => `s!$e$1:$e$${1048576 - i}`),
+    ]
+    dn._setModel([{ name: 'n', ranges }], { cells: 1000000 })
+
+    expect(dn.model).to.deep.equal([
+      { name: 'n', ranges: ['s!$A$1:$B$40000', 's!$D$1:$D$20000'] },
+    ])
   })
 })

@@ -462,4 +462,20 @@ describe('Range', () => {
     expect(otherC3F6.contains('blort!$A$1')).to.be.false()
     expect(otherC3F6.contains('blort!$D$5')).to.be.false()
   })
+
+  it('stays a range if it would bring all ranges over 1,000,000 cells', () => {
+    const made = { cells: 0 }
+    const staysRange = (range) => new Range(range).staysRange(made)
+
+    expect(staysRange('A1:J10001')).to.be.true()
+    for (let i = 0; i < 9; i++) {
+      expect(staysRange('A1:J10000')).to.be.false()
+    }
+    expect(staysRange('A1:A99999')).to.be.false()
+    // one cell is left
+    expect(staysRange('A1:A2')).to.be.true()
+    expect(staysRange('A1:A1')).to.be.false()
+    expect(staysRange('A1:A1')).to.be.true()
+    expect(made.cells).to.equal(1000000)
+  })
 })

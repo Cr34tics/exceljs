@@ -173,6 +173,36 @@ const expectations = [
     tests: ['render', 'renderIn', 'parse'],
   },
   {
+    title: 'after 1,000,000 cells',
+    create: () => new DataValidationsXform({ made: { cells: 1000000 - 2 } }),
+    preparedModel: {
+      A1: { type: 'whole', operator: 'between', formulae: [5, 10] },
+      A2: { type: 'whole', operator: 'between', formulae: [5, 10] },
+      'B1:C2': { type: 'whole', operator: 'between', formulae: [5, 10] },
+      D1: { type: 'whole', operator: 'between', formulae: [5, 10] },
+    },
+    get parsedModel() {
+      return this.preparedModel
+    },
+    xml: `
+      <dataValidations count="3">
+        <dataValidation type="whole" sqref="B1:C2">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+        <dataValidation type="whole" sqref="A1:A2">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+        <dataValidation type="whole" sqref="D1">
+          <formula1>5</formula1>
+          <formula2>10</formula2>
+        </dataValidation>
+      </dataValidations>
+    `,
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
     title: 'last column',
     create: () => new DataValidationsXform(),
     preparedModel: {
@@ -269,10 +299,11 @@ describe('DataValidationsXform', () => {
 
   const custom = (sqref, formula) =>
     `<dataValidation type="custom" sqref="${sqref}"><formula1>${formula}</formula1></dataValidation>`
-  const read = (...validations) =>
-    new DataValidationsXform().parseStream([
+  const parse = (validations, options) =>
+    new DataValidationsXform(options).parseStream([
       `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>`,
     ])
+  const read = (...validations) => parse(validations)
   const write = (model) =>
     new DataValidationsXform().toXml(model).match(/<dataValidation .*?n>/g)
 
@@ -308,6 +339,23 @@ describe('DataValidationsXform', () => {
     new DataValidations(same).remove('A200001')
     new DataValidations(same).remove('A2')
     expect(last(same).slice(0, 3)).to.deep.equal(['2', undefined, '2'])
+  })
+
+  it('keeps the last validation of a cell after 1,000,000 cells', async () => {
+    const validations = [
+      custom('A1:A3', '1'),
+      custom('A3:B9', '2'),
+      custom('A5', '3'),
+    ]
+    const made = { cells: 1000000 - 3 }
+    const model = await parse(validations, { made })
+
+    expect(model).to.have.all.keys('A1', 'A2', 'A3', 'A3:B9', 'A5')
+    const last = [2, 3, 4, 5, 6].map(
+      (row) => new DataValidations(model).find(`A${row}`).formulae[0],
+    )
+    expect(last).to.deep.equal(['1', '2', '2', '3', '2'])
+    expect(write(model)).to.deep.equal(validations)
   })
 
   it('takes the formulas that a program gives as they read', async () => {
