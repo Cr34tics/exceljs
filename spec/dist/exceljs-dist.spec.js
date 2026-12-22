@@ -22,6 +22,14 @@ describe('ExcelJS', () => {
     it('should include exceljs.bare.min.js', async () => {
       expect(await exists('./dist/exceljs.bare.min.js')).to.be.true();
     });
+    // a minifier renames the classes
+    it('should move merged cells with exceljs.min.js', () => {
+      const ExcelJS = require('../../dist/exceljs.min.js');
+      const ws = new ExcelJS.Workbook().addWorksheet('s');
+      ws.mergeCells('A5:B5');
+      ws.insertRow(2, ['x']);
+      expect(ws.getCell('B6').isMerged).to.be.true();
+    });
     it('should include cjs/index', async () => {
       expect(await exists('./dist/cjs/index.js')).to.be.true();
     });

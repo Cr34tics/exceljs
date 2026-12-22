@@ -560,7 +560,7 @@ export interface Cell extends Style, Address {
   addMergeRef(): void
   releaseMergeRef(): void
   merge(master: Cell, ignoreStyle?: boolean): void
-  unmerge(): void
+  unmerge(ignoreStyle?: boolean): void
   isMergedTo(master: Cell): boolean
   toString(): string
 }
@@ -1061,6 +1061,23 @@ export interface Range extends Location {
       col: number
     }>,
   ): boolean
+
+  // more than 100,000 cells
+  readonly isBig: boolean
+
+  readonly isWholeRows: boolean
+
+  // what is left without a cell or range
+  without(
+    hole: { sheetName?: string } & (
+      | { row: number; col: number }
+      | { top: number; left: number; bottom: number; right: number }
+    ),
+  ): Range[]
+
+  // what is left, in its new place, after rows or columns have been spliced
+  spliceRows(start: number, numDelete: number, numInsert: number): Range[]
+  spliceColumns(start: number, numDelete: number, numInsert: number): Range[]
 }
 
 export interface RowBreak {
@@ -1845,6 +1862,9 @@ export interface Location {
 }
 
 export interface CellMatrix {
+  // whole rows and ranges of more than 100,000 cells, which have no objects for
+  // their cells
+  bigRanges: Range[]
   addCell(addressStr: string): void
   getCell(addressStr: string): Cell
   findCell(addressStr: string): Cell | undefined
@@ -1858,6 +1878,7 @@ export interface CellMatrix {
   findCellEx(address: string | Location, create: boolean): Cell | undefined
   getCellAt(sheetName: string, rowNumber: number, colNumber: number): Cell
   removeCellEx(address: string | Location): void
+  // these two leave out the big ranges
   forEach(callback: (cell: Cell) => void): void
   map<T>(callback: (cell: Cell) => T): T[]
   findSheet(address: string | Location, create: boolean): Cell[] | undefined
@@ -1886,7 +1907,7 @@ export interface DefinedNames {
   removeEx(location: string | Location, name: string): void
   removeAllNames(location: string | Location): void
 
-  // leaves out ranges of more than 100,000 cells in a file, see getRanges()
+  // leaves out whole rows and ranges of more than 100,000 cells, see getRanges()
   forEach(callback: (name: string, cell: Cell) => void): void
 
   // get all the names of a cell

@@ -501,6 +501,31 @@ describe('WorksheetWriter', () => {
     })
   })
 
+  it('writes rows without values', async () => {
+    const { PassThrough } = require('stream')
+    const stream = new PassThrough()
+    const chunks = []
+    stream.on('data', (chunk) => chunks.push(chunk))
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+      stream,
+      useStyles: true,
+    })
+    const ws = wb.addWorksheet('s')
+    ws.addRow([1])
+    ws.getRow(2).hidden = true
+    ws.getCell('A3').font = { bold: true }
+    ws.getRow(4)
+    ws.commit()
+    await wb.commit()
+
+    const loaded = new ExcelJS.Workbook()
+    await loaded.xlsx.load(Buffer.concat(chunks))
+    const sheet = loaded.getWorksheet('s')
+    expect(sheet.getRow(2).hidden).to.be.true()
+    expect(sheet.getCell('A3').font.bold).to.be.true()
+    expect(sheet.findRow(4)).to.be.undefined()
+  })
+
   describe('Page Breaks', () => {
     it('adds multiple row breaks', () => {
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter()

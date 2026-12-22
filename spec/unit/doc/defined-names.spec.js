@@ -214,5 +214,143 @@ describe('DefinedNames', () => {
       dn.spliceColumns('s', 1, 4, 0)
       expectRanges()
     })
+
+    it('keeps whole columns and rows', () => {
+      dn.model = [{ name: 'big', ranges: ['s!$B$1:$C$1048576'] }]
+      dn.spliceRows('s', 1, 0, 1)
+      dn.spliceRows('s', 5, 2, 1)
+      expectRanges('s!$B$1:$C$1048576')
+
+      // whole rows also if there are only a few
+      dn.model = [{ name: 'big', ranges: ['s!$A$1:$XFD$10', 's!$20:$20'] }]
+      dn.add('s!$30:$30', 'big')
+      dn.spliceColumns('s', 1, 0, 1)
+      expectRanges('s!$A$1:$XFD$10', 's!$A$20:$XFD$20', 's!$A$30:$XFD$30')
+    })
+
+    it('adds and removes a range', () => {
+      dn.add('s!F1', 'big')
+      dn.add('s!$F$1:$XFD$1048576', 'big')
+      expectRanges('s!$F$1:$XFD$1048576', 's!$B$2:$D$1048576')
+
+      dn.remove('s!A1:XFD9', 'big')
+      dn.remove('other!A1:XFD1048576', 'big')
+      expectRanges('s!$B$10:$D$1048576', 's!$F$10:$XFD$1048576')
+    })
+
+    it('can have very many of them', function () {
+      this.timeout(20000)
+      const ranges = Array(200000).fill('s!$A$1:$B$1048576')
+      dn.model = [{ name: 'big', ranges }]
+      expectRanges('s!$A$1:$B$1048576')
+    })
+  })
+
+  it('has names of whole columns and rows', () => {
+    const dn = new DefinedNames()
+    dn.model = [
+      { name: 'columns', ranges: ['s!$A:$B'] },
+      { name: 'rows', ranges: ['s!$1:$3'] },
+    ]
+    dn.add('s!$D:$D', 'columns')
+
+    expect(dn.model).to.deep.equal([
+      {
+        name: 'columns',
+        ranges: ['s!$A$1:$B$1048576', 's!$D$1:$D$1048576'],
+      },
+      { name: 'rows', ranges: ['s!$A$1:$XFD$3'] },
+    ])
+  })
+
+  it('leaves out formulas', () => {
+    const dn = new DefinedNames()
+    const names = {
+      offset: ['OFFSET(s!$A$1', '0', '0', '5', '1)'],
+      sum: ['SUM(s!$A$1:$A$2)'],
+      if: ['IF(s!$A$1', 's!$B$2', '3)'],
+      plus: ['s!$A$1+1'],
+      minus: ['-s!$A$1'],
+      partly: ['s!$A$1', 's!#REF!'],
+      quoted: ["'(it''s), a+b'!$A$1", "'(it''s), a+b'!$C$1:$C$2"],
+      workbook: ["'[1]s'!$A$1"],
+    }
+    dn.model = Object.entries(names).map(([name, ranges]) => ({ name, ranges }))
+
+    expect(dn.model).to.deep.equal([
+      { name: 'partly', ranges: ['s!$A$1'] },
+      { name: 'quoted', ranges: names.quoted },
+      { name: 'workbook', ranges: names.workbook },
+    ])
+  })
+
+  it('is not slow with many cells in the last column', () => {
+    const ranges = Array.from({ length: 3000 }, (_, i) => `s!$XFD$${2 * i + 1}`)
+    const dn = new DefinedNames()
+    dn.model = [{ name: 'n', ranges }]
+
+    expect(dn.model).to.deep.equal([{ name: 'n', ranges }])
+  })
+
+  it('is not slow with many digits', () => {
+    const digits = '1'.repeat(200000)
+    const dn = new DefinedNames()
+    dn.model = [
+      { name: 'cell', ranges: [`$A${digits}-`] },
+      { name: 'sheet', ranges: [`r${digits}x!$A$1`] },
+    ]
+
+    expect(dn.model).to.have.lengthOf(1)
+  })
+
+  it('quotes a sheet name that looks like something else', () => {
+    const range = (sheetName) => {
+      const dn = new DefinedNames()
+      dn.addEx({ sheetName, address: 'A1', row: 1, col: 1 }, 'n')
+      return dn.getRanges('n').ranges[0]
+    }
+
+    ;['2020', '1st', 'Q1', 'xfd9', 'R1C1', 'rc', 'C'].forEach((name) => {
+      expect(range(name)).to.equal(`'${name}'!$A$1`)
+    })
+    ;['Sheet1', 's', 'Data', 'ABCD1'].forEach((name) => {
+      expect(range(name)).to.equal(`${name}!$A$1`)
+    })
+  })
+
+  it('has names on a sheet with an apostrophe', () => {
+    const dn = new DefinedNames()
+    dn.addEx({ sheetName: "it's", address: 'A1', row: 1, col: 1 }, 'n')
+    const ranges = ["'it''s'!$A$1"]
+    expect(dn.model).to.deep.equal([{ name: 'n', ranges }])
+
+    dn.model = [{ name: 'n', ranges }]
+    expect(dn.getNamesEx({ sheetName: "it's", row: 1, col: 1 })).to.deep.equal([
+      'n',
+    ])
+  })
+
+  it('removes a range', () => {
+    const dn = new DefinedNames()
+    dn.add('s!A1:B5', 'n')
+    dn.remove('s!$A$1:$B$2', 'n')
+
+    expect(dn.getRanges('n').ranges).to.deep.equal(['s!$A$3:$B$5'])
+  })
+
+  it('does not go beyond the last row and column', () => {
+    const dn = new DefinedNames()
+    for (let i = 0; i < 200; i++) {
+      dn.add('s!A1048575:B1048576', `n${i}`)
+    }
+    dn.add('s!XFD1', 'last')
+
+    dn.spliceRows('s', 5, 0, 1)
+    expect(dn.getRanges('n0').ranges).to.deep.equal(['s!$A$1048576:$B$1048576'])
+    dn.spliceColumns('s', 1, 0, 1)
+    expect(dn.getRanges('n199').ranges).to.deep.equal([
+      's!$B$1048576:$C$1048576',
+    ])
+    expect(dn.getRanges('last').ranges).to.deep.equal([])
   })
 })

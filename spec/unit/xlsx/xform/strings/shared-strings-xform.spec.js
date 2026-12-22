@@ -21,4 +21,10 @@ const expectations = [
 
 describe('SharedStringsXform', () => {
   testXformHelper(expectations)
+
+  it('ignores an extension list', async () => {
+    const xml = '<sst><si><t>a</t></si><extLst><ext uri="x"/></extLst></sst>'
+    const model = await new SharedStringsXform().parseStream([xml])
+    expect(model.values).to.deep.equal(['a'])
+  })
 })

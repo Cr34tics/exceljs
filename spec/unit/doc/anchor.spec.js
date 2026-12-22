@@ -40,6 +40,18 @@ describe('Anchor', () => {
       expect(anchor.rowHeight).to.equal(worksheet.getRow(1).height * 10000)
     })
   })
+  it('does not create the column and row that it is in', () => {
+    const worksheet = createSheetMock()
+    const anchor = new Anchor(worksheet, {
+      nativeCol: 2000000000,
+      nativeRow: 4294967290,
+    })
+
+    expect(anchor.col).to.equal(2000000000)
+    expect(anchor.row).to.equal(4294967290)
+    expect(worksheet.columns).to.deep.equal([])
+    expect(worksheet.rows).to.deep.equal([])
+  })
   describe('resize worksheet`s cells', () => {
     const context = this
     before(() => {

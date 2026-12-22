@@ -147,6 +147,173 @@ describe('Workbook', () => {
           expect(wb2.modified).to.equalDate(wb.modified)
         })
     })
+    it('notes on empty cells', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getCell('A1').value = 1
+      ws.getCell('C1').note = 'first'
+      ws.getCell('B5').note = 'second'
+      ws.mergeCells('D1:E2')
+      ws.getCell('E2').note = 'third'
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(await wb.xlsx.writeBuffer())
+      const ws2 = wb2.getWorksheet('s')
+      expect(ws2.getCell('C1').note).to.equal('first')
+      expect(ws2.getCell('B5').note).to.equal('second')
+      expect(ws2.getCell('E2').note).to.equal('third')
+      expect(ws2.getCell('B5').value).to.be.null()
+    })
+
+    it('notes and tables with absolute paths, as openpyxl writes them', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getCell('B5').note = 'note'
+      ws.addTable({
+        name: 'T',
+        ref: 'D1',
+        columns: [{ name: 'a' }],
+        rows: [[1]],
+      })
+      const renamed = Object.entries(
+        unzipSync(await wb.xlsx.writeBuffer()),
+      ).map(([name, data]) => [
+        name
+          .replace('comments1', 'comments/comment1')
+          .replace('vmlDrawing1', 'commentsDrawing1'),
+        name.endsWith('sheet1.xml.rels')
+          ? strToU8(
+              strFromU8(data)
+                .replaceAll('"../', '"/xl/')
+                .replace('comments1', 'comments/comment1')
+                .replace('vmlDrawing1', 'commentsDrawing1'),
+            )
+          : data,
+      ])
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(Object.fromEntries(renamed)))
+      const ws2 = wb2.getWorksheet('s')
+      expect(ws2.getCell('B5').note).to.equal('note')
+      expect(ws2.getTable('T').name).to.equal('T')
+    })
+
+    it('ignores notes that are not on a cell', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('s').getCell('B5').note = 'note'
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      const xml = strFromU8(parts['xl/comments1.xml'])
+      const comment = xml.match(/<comment .*<\/comment>/)[0]
+      const all = ['XFE1', 'C0', 'A1048577', 'A1:B2', 'XFD7']
+        .map((ref) => comment.replace('B5', ref))
+        .join('')
+      parts['xl/comments1.xml'] = strToU8(xml.replace(comment, all))
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const { rows } = wb2.getWorksheet('s').model
+      expect(
+        rows.flatMap((row) => row.cells.map((cell) => cell.address)),
+      ).to.deep.equal(['XFD7'])
+    })
+
+    describe('print areas and titles', () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+
+      // load a workbook with these names and save it again
+      const load = async (names, edit = (part, xml) => xml) => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('a')
+        wb.addWorksheet('b')
+        const parts = unzipSync(await wb.xlsx.writeBuffer())
+        ;['xl/workbook.xml', 'xl/_rels/workbook.xml.rels'].forEach((part) => {
+          const xml = strFromU8(parts[part]).replace(
+            '</sheets>',
+            `</sheets><definedNames>${names}</definedNames>`,
+          )
+          parts[part] = strToU8(edit(part, xml))
+        })
+        const loaded = new ExcelJS.Workbook()
+        await loaded.xlsx.load(zipSync(parts))
+        return loaded
+      }
+      const area = (range, id = 0) =>
+        `<definedName name="_xlnm.Print_Area" localSheetId="${id}">${range}</definedName>`
+      const save = async (wb) =>
+        strFromU8(unzipSync(await wb.xlsx.writeBuffer())['xl/workbook.xml'])
+          .replace(/&apos;/g, "'")
+          .match(/(?<=localSheetId="0">)[^<]*/g)
+
+      it('reads and writes areas', async () => {
+        const several = await load(area('a!$A$1:$B$2,a!$D$1'))
+        expect(several.worksheets[0].pageSetup.printArea).to.equal('A1:B2&&D1')
+        expect(await save(several)).to.deep.equal(["'a'!$A$1:$B$2,'a'!$D$1"])
+
+        // how exceljs used to write them
+        const old = await load(area("'a'!$A1:$B2") + area("'a'!$D1:$E2"))
+        expect(old.worksheets[0].pageSetup.printArea).to.equal('A1:B2&&D1:E2')
+      })
+
+      it('leaves out what is not an area', async () => {
+        const ranges = [
+          '',
+          'a!$A$1:$XFE$1',
+          'a!#REF!',
+          'OFFSET(a!$A$1,0,0,5,5)',
+          'a!$A$1:MyRange',
+          'AB12C',
+          'a!$A$1,MyRange',
+          'a!a1:b2',
+        ]
+        const loaded = await Promise.all(
+          ranges.map((range) => load(area(range))),
+        )
+        loaded.forEach((wb) => {
+          expect(wb.worksheets[0].pageSetup.printArea).to.be.undefined()
+        })
+      })
+
+      it('finds the worksheet behind a chart sheet', async () => {
+        const wb = await load(area('b!$A$1:$B$2', 2), (part, xml) =>
+          xml
+            .replace(
+              '<sheets>',
+              '<bookViews><workbookView firstSheet="1" activeTab="2"/></bookViews><sheets><sheet name="chart" sheetId="9" r:id="rId99"/>',
+            )
+            .replace(
+              '</Relationships>',
+              '<Relationship Id="rId99" Type="chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>',
+            ),
+        )
+        expect(
+          wb.worksheets.map(({ name, pageSetup }) => [
+            name,
+            pageSetup.printArea,
+          ]),
+        ).to.deep.equal([
+          ['a', undefined],
+          ['b', 'A1:B2'],
+        ])
+        const [{ firstSheet, activeTab }] = wb.views
+        expect([firstSheet, activeTab]).to.deep.equal([0, 1])
+      })
+
+      it('writes one row or column and dollar signs', async () => {
+        const wb = new ExcelJS.Workbook()
+        const { pageSetup } = wb.addWorksheet("it's")
+        pageSetup.printArea = '$a$1:$B$2'
+        pageSetup.printTitlesRow = '1'
+        pageSetup.printTitlesColumn = '$A:$B'
+
+        expect(await save(wb)).to.deep.equal([
+          "'it''s'!$A$1:$B$2",
+          "'it''s'!$A:$B,'it''s'!$1:$1",
+        ])
+      })
+    })
+
     it('printTitlesRow', () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('printHeader')

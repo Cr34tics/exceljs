@@ -77,6 +77,21 @@ describe('huge ranges in a file', () => {
     })
   })
 
+  it('saves a merge that was made with a sheet name', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const worksheet = workbook.addWorksheet('s')
+    worksheet.mergeCellsWithoutStyle('s!A1:B1048576')
+    worksheet.getCell('C3').value = 3
+    worksheet.getCell('D4').value = 4
+    worksheet.getRow(5).height = 5
+    worksheet.getRow(6).hidden = true
+
+    const xml = await save(workbook, SHEET)
+    expect(xml).to.contain('<mergeCell ref="A1:B1048576"/>')
+    // the hidden row has no cells
+    expect(xml).to.contain('<dimension ref="A1:D5"/>')
+  })
+
   it('keeps a data validation up to the last column', async () => {
     const workbook = await load(SHEET, 'sqref="E1"', 'sqref="A2:XFD2"')
 
@@ -92,6 +107,18 @@ describe('huge ranges in a file', () => {
 
     expect(workbook.getWorksheet('s').columns).to.have.lengthOf(16384)
     expect(await save(workbook, SHEET)).to.contain('<col min="1" max="16384"')
+  })
+
+  it('keeps a print area of whole columns', async () => {
+    const workbook = await load(
+      BOOK,
+      '<definedName name="n">s!$A$1<',
+      '<definedName name="_xlnm.Print_Area" localSheetId="0">s!$A:$B<',
+    )
+
+    const { pageSetup } = workbook.getWorksheet('s')
+    expect(pageSetup.printArea).to.equal('A1:B1048576')
+    expect(await save(workbook, BOOK)).to.contain('!$A$1:$B$1048576<')
   })
 
   it('keeps names in the last row', async () => {

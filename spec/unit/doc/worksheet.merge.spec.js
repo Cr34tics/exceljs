@@ -244,6 +244,28 @@ describe('Worksheet', () => {
       expect(nNumberVals).to.deep.equal(1)
       expect(nMergeVals).to.deep.equal(3)
     })
+
+    it('keeps a merge when its rows get new values', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      ws.mergeCells('A1:A3')
+      const a1 = ws.getCell('A1')
+      a1.note = 'note'
+      a1.font = { bold: true }
+
+      ws.getRow(1).values = ['new']
+      expect(ws.getCell('A3').value).to.equal('new')
+      expect(ws.getCell('A1').note).to.be.undefined()
+      expect(ws.getCell('A1').font).to.be.undefined()
+
+      const { model } = ws.getRow(1)
+      model.cells[0].value = 'model'
+      ws.getRow(1).model = model
+      expect(ws.getCell('A3').value).to.equal('model')
+
+      ws.getRow(2).values = ['own']
+      ws.unMergeCells('A1')
+      expect(ws.getCell('A1').isMerged).to.be.false()
+    })
   })
 
   // its cells are not created, but they act as if they were there
@@ -338,6 +360,36 @@ describe('Worksheet', () => {
       ws.getRow(1).values = [1, 2, 3]
       expect(ws.getCell('B1').value).to.equal(2)
       expect(ws.getCell('B1').isMerged).to.be.true()
+    })
+
+    it('stays if a splice removes nothing or fails', () => {
+      ws.spliceRows(5)
+      ws.spliceColumns(3)
+      expect(ws.model.merges).to.deep.equal(['B2:C1048576'])
+
+      ws.getCell('A1').value = 'A1'
+      ws.getCell('XFD2').value = 'last'
+      expect(() => ws.spliceColumns(1, 0, ['x'])).to.throw('out of bounds')
+      // no row has moved
+      expect(ws.getCell('A1').value).to.equal('A1')
+      expect(ws.model.merges).to.deep.equal(['B2:C1048576'])
+      expect(ws.getCell('C3').value).to.equal('B2')
+    })
+
+    it('keeps its value if it has whole columns', () => {
+      ws.mergeCellsWithoutStyle('F1:G1048576')
+      ws.getCell('F1').value = 'F1'
+      ws.insertRow(1, ['new'])
+
+      expect(ws.model.merges).to.include('F2:G1048576')
+      expect(ws.getCell('G5').value).to.equal('F1')
+    })
+
+    it('has the new value in all of its cells', () => {
+      ws.getRow(2).values = [undefined, 'new']
+
+      expect(ws.getCell('C3').value).to.equal('new')
+      expect(ws.getCell('C500').value).to.equal('new')
     })
 
     it('duplicates a row that is not there', () => {

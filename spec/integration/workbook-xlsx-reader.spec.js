@@ -2,6 +2,9 @@ const fs = require('fs')
 
 const testutils = require('../utils/index')
 
+const { Readable } = require('stream')
+const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+
 const ExcelJS = verquire('exceljs')
 
 const TEST_FILE_NAME = './spec/out/wb.test.xlsx'
@@ -284,6 +287,45 @@ describe('WorkbookReader', () => {
     })
   })
 
+  it('should read columns, rows and cells without optional attributes', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const worksheet = workbook.addWorksheet('s')
+    worksheet.getColumn(1).width = 11
+    worksheet.getColumn(2).width = 33
+    worksheet.getColumn(2).hidden = true
+    worksheet.addRows([[1, 2], [3], [], [4]])
+    worksheet.getRow(2).hidden = true
+    worksheet.getRow(2).outlineLevel = 1
+
+    const name = 'xl/worksheets/sheet1.xml'
+    const parts = unzipSync(await workbook.xlsx.writeBuffer())
+    const xml = strFromU8(parts[name])
+      .replace(' width="11"', '')
+      .replace(/<row r="[^"]*"/g, '<row')
+      .replace(/<c r="[^"4]*"/g, '<c')
+    parts[name] = strToU8(xml)
+
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+      Readable.from([Buffer.from(zipSync(parts))]),
+    )
+    const rows = []
+    for await (const sheet of reader) {
+      for await (const row of sheet) {
+        rows.push([row.number, ...row.values.slice(1)])
+        expect(sheet.getColumn(1).width).to.equal(9)
+        expect(sheet.getColumn(2).width).to.equal(33)
+        expect(sheet.getColumn(2).hidden).to.be.true()
+        expect(row.model.hidden).to.equal(row.number === 2)
+        expect(row.outlineLevel).to.equal(row.number === 2 ? 1 : 0)
+      }
+    }
+    expect(rows).to.deep.equal([
+      [1, 1, 2],
+      [2, 3],
+      [4, 4],
+    ])
+  })
+
   describe('with a spreadsheet that is missing some files in the zip container', () => {
     it('should not break', () => {
       const workbook = new ExcelJS.Workbook()
@@ -396,6 +438,54 @@ describe('WorkbookReader', () => {
       })
     })
   })
+  it('gives the same values as load()', async () => {
+    const SHEET = 'xl/worksheets/sheet1.xml'
+    const cells = [
+      '<c r="B1" t="inlineStr"><is><r><t>rich </t></r>\n<r><t>text</t></r></is></c>',
+      '<c r="C1" t="b"><f>TRUE</f><v>1</v></c>',
+      '<c r="D1" t="e"><f>NA()</f><v>#N/A</v></c>',
+      '<c r="E1" t="str"><f>"e"</f><v>e</v></c>',
+      '<c r="G1"><f>A1+1</f><v>3</v></c>',
+      '<c r="H1"><f>H2</f></c>',
+      '<c r="I1" s="1"><f>TODAY()</f><v>43831</v></c>',
+      '<c r="J1" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>b</t></rPh><phoneticPr fontId="1"/></is></c>',
+      '<c r="K1" s="1" t="str"><f>"n/a"</f><v>n/a</v><extLst><ext uri="x"/></extLst></c>',
+      '<c r="L1" s="1" t="e"><f>NA()</f><v>#N/A</v></c><extLst><ext uri="x"/></extLst></row><row r="2"><c r="A2"><f>1</f><v>1</v></c>',
+    ]
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('s').getCell('A1').value = new Date()
+    const parts = unzipSync(await wb.xlsx.writeBuffer())
+    const xml = strFromU8(parts[SHEET])
+    parts[SHEET] = strToU8(xml.replace(/<c .*<\/c>/, cells.join('')))
+    const buffer = Buffer.from(zipSync(parts))
+
+    const values = {}
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+      Readable.from([buffer]),
+      { sharedStrings: 'cache', styles: 'cache', worksheets: 'emit' },
+    )
+    for await (const worksheet of reader) {
+      for await (const row of worksheet) {
+        row.eachCell((cell) => {
+          values[cell.address] = [cell.value, cell.formula]
+        })
+      }
+    }
+
+    const loaded = new ExcelJS.Workbook()
+    await loaded.xlsx.load(buffer)
+    const { B1, J1, ...rest } = values
+    expect([B1[0], J1[0]]).to.deep.equal(['rich text', 'a'])
+    expect(Object.keys(rest)).to.have.lengthOf(9)
+    Object.entries(rest).forEach(([address, [value, formula]]) => {
+      const cell = loaded.getWorksheet('s').getCell(address)
+      expect(formula).to.equal(cell.formula)
+      expect(value.result).to.deep.equal(cell.result)
+    })
+    expect(rest.K1[0].result).to.equal('n/a')
+    expect(loaded.getWorksheet('s').getCell('J1').value).to.equal('a')
+  })
+
   describe('with a spreadsheet containing a defined name that kinda looks like it contains a range', () => {
     it('should not crash', () => {
       const workbook = new ExcelJS.Workbook()
