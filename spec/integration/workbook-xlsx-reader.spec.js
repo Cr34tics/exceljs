@@ -229,6 +229,21 @@ describe('WorkbookReader', () => {
         expect(this.cell.hyperlink).to.equal('mailto:someone@example.com')
       })
     })
+
+    it('saves a formula with a link, also if other cells share it', async function () {
+      const cell = this.worksheet.getCell('A1')
+      const { value } = cell
+      const { formula } = cell.model
+      this.worksheet.getCell('B1').value = { sharedFormula: 'A1' }
+      expect(this.worksheet.getCell('B1').formula).to.equal(formula)
+
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.load(await this.worksheet.workbook.xlsx.writeBuffer())
+      const worksheet = workbook.getWorksheet()
+      expect(worksheet.getCell('A1').value).to.deep.equal(value)
+      expect(worksheet.getCell('A1').model.formula).to.equal(formula)
+      expect(worksheet.getCell('B1').formula).to.equal(formula)
+    })
   })
 
   describe('with a spreadsheet that contains a shared string with an escaped underscore', () => {

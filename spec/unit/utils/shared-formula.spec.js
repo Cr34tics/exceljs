@@ -62,11 +62,12 @@ describe('shared-formula', () => {
       // cells go up to XFD and 1048576, beyond them there are only names
       {
         args: [
-          'Z999999+ZZ1039999+WZZ1047999+XEZ1048499+XFC1048569',
+          'Z999999+ZZ1039999+WZZ1047999+XEZ1048499+XFC1048569+A1048575',
           'A1',
           'B2',
         ],
-        result: 'AA1000000+AAA1040000+XAA1048000+XFA1048500+XFD1048570',
+        result:
+          'AA1000000+AAA1040000+XAA1048000+XFA1048500+XFD1048570+B1048576',
       },
       {
         args: ['XFD1048576+XFE1+A1048577', 'B2', 'A1'],
@@ -77,10 +78,24 @@ describe('shared-formula', () => {
       { args: ["SUM('Q1'!$1:2)", 'A1', 'B2'], result: "SUM('Q1'!$1:3)" },
       // but here Jan and Dec are sheets
       { args: ['SUM(Jan:Dec!A:B)', 'A1', 'B2'], result: 'SUM(Jan:Dec!B:C)' },
-      // the whole sheet stays
+      // what leaves the sheet is an error, in Excel too
       {
-        args: ['SUM($1:1048576,1:$1048576,A:XFD,A:$XFD)', 'A1', 'B2'],
-        result: 'SUM($1:1048576,1:$1048576,A:XFD,A:$XFD)',
+        args: ["'Q1'!XFD1+SUM(C1:XFD1,C:XFD)+A1", 'A1', 'B1'],
+        result: "'Q1'!#REF!+SUM(#REF!,#REF!)+B1",
+      },
+      {
+        args: ['A1048576+SUM(A2:A1048576,2:1048576)+A1', 'A1', 'A2'],
+        result: '#REF!+SUM(#REF!,#REF!)+A2',
+      },
+      { args: ['A2+B1+B2+1:2', 'B2', 'A1'], result: '#REF!+#REF!+A1+#REF!' },
+      // except the whole sheet, but the end of it can move
+      {
+        args: ['SUM($1:1048576,a:XFD,A1:XFD1048576)', 'A1', 'B2'],
+        result: 'SUM($1:1048576,a:XFD,A1:XFD1048576)',
+      },
+      {
+        args: ['SUM(1:$1048576,A:$XFD,$A1:$XFD$1048576)', 'A1', 'B2'],
+        result: 'SUM(2:$1048576,B:$XFD,$A2:$XFD$1048576)',
       },
     ]
     expectations.forEach(({ args, result }) => {

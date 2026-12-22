@@ -56,6 +56,7 @@ describe('WorkbookWriter', () => {
       ws.getCell('B1').value = { sharedFormula: 'A1', result: 3 }
       ws.getCell('A2').value = { sharedFormula: 'A1', result: 3 }
       ws.getCell('B2').value = { sharedFormula: 'A1', result: 4 }
+      expect(ws.getCell('B2').formula).to.equal('ROW()+COLUMN()')
 
       ws.commit()
       return wb
@@ -85,6 +86,43 @@ describe('WorkbookWriter', () => {
             result: 4,
           })
         })
+    })
+
+    it('several shared formulas, also without shareType and ref', async () => {
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: TEST_XLSX_FILE_NAME,
+      })
+      const ws = wb.addWorksheet('Hello')
+      ws.getCell('B1').value = {
+        formula: 'A1',
+        shareType: 'shared',
+        ref: 'B1:B3',
+      }
+      ws.getCell('C2').value = {
+        formula: 'A2*2',
+        shareType: 'shared',
+        ref: 'C2:C3',
+      }
+      ws.getCell('D1').value = { formula: 'A1*3', ref: 'D1:D3' }
+      ws.getCell('E1').value = { formula: 'A1*4' }
+      ws.getCell('F1').value = { sharedFormula: 'E1' }
+      ;['B', 'D', 'E'].forEach((col) => {
+        ws.getCell(`${col}2`).value = { sharedFormula: `${col}1` }
+        ws.getCell(`${col}3`).value = { sharedFormula: `${col}1` }
+      })
+      ws.getCell('C3').value = { sharedFormula: 'C2' }
+      ws.commit()
+      await wb.commit()
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.readFile(TEST_XLSX_FILE_NAME)
+      const ws2 = wb2.getWorksheet('Hello')
+      expect(ws2.getCell('B3').value).to.deep.equal({ sharedFormula: 'B1' })
+      expect(ws2.getCell('E1').value.ref).to.equal('E1:F1')
+      expect(ws2.getCell('E3').value).to.deep.equal({ formula: 'A3*4' })
+      expect(
+        ['B3', 'C3', 'D2', 'D3', 'F1'].map((a) => ws2.getCell(a).formula),
+      ).to.deep.equal(['A3', 'A3*2', 'A2*3', 'A3*3', 'B1*4'])
     })
 
     it('auto filter', () => {
@@ -414,6 +452,24 @@ describe('WorkbookWriter', () => {
         .then((wb2) => {
           testUtils.checkTestBook(wb2, 'xlsx', ['dataValidations'])
         })
+    })
+
+    it('writes a row with only a style and a note', async () => {
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: TEST_XLSX_FILE_NAME,
+        useStyles: true,
+      })
+      const ws = wb.addWorksheet('Hello')
+      ws.getCell('A2').font = { bold: true }
+      ws.getCell('A2').note = 'two'
+      ws.commit()
+      await wb.commit()
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.readFile(TEST_XLSX_FILE_NAME)
+      const ws2 = wb2.getWorksheet('Hello')
+      expect(ws2.getCell('A2').font).to.deep.equal({ bold: true })
+      expect(ws2.getCell('A2').note).to.equal('two')
     })
 
     it('writes notes', async () => {
