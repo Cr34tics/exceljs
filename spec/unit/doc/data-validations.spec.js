@@ -1,4 +1,5 @@
 const DataValidations = verquire('doc/data-validations')
+const Range = verquire('doc/range')
 
 describe('DataValidations', () => {
   describe('with a range of more than 100,000 cells', () => {
@@ -131,5 +132,9 @@ describe('DataValidations', () => {
       D4: first,
       D5: first,
     })
+
+    // worksheet.dimensions is such an object
+    dv.add(new Range('A1:D9'), first)
+    expect(dv.model).to.deep.equal({ 'A1:D9': first })
   })
 })

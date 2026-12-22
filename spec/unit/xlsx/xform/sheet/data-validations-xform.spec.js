@@ -255,12 +255,14 @@ describe('DataValidationsXform', () => {
         'MonthStart-1',
         'May.Total-5',
         'Jan!B5',
+        '45000-7',
       ]) {
         // eslint-disable-next-line no-await-in-loop
         expect(await read(type, formula)).to.equal(formula)
       }
     }
     expect(await read('whole', '-5')).to.equal(-5)
+    expect(await read('whole', '1.5')).to.equal(1.5)
     expect(await read('decimal', '0.5')).to.equal(0.5)
     expect(await read('date', '43831')).to.deep.equal(new Date('2020-01-01'))
   })

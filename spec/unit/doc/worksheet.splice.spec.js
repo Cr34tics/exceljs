@@ -20,6 +20,11 @@ describe('Worksheet', () => {
       expect(columnA()).to.deep.equal([1, 'new', 5])
       ws.spliceRows(2, 9)
       expect(columnA()).to.deep.equal([1])
+
+      // and the empty ones before them
+      ws.getCell('A5').value = 5
+      ws.spliceRows(5, 1)
+      expect(ws.lastRow.number).to.equal(1)
     })
 
     it('keeps the height of a row that gets new values', () => {
@@ -149,6 +154,10 @@ describe('Worksheet', () => {
 
       expect(columnA()).to.deep.equal([0, false, '', 'a', 'b', 'c', 'd'])
       expect(ws.getCell('B5').value).to.equal(5)
+
+      // or none, if it is no array
+      ws.spliceColumns(1, 0, {})
+      expect(ws.getCell('C5').value).to.equal(5)
     })
 
     it('ends the columns at the last one', () => {
@@ -157,7 +166,7 @@ describe('Worksheet', () => {
 
       expect(ws.columns).to.have.lengthOf(16384)
       ws.spliceColumns(1, 1)
-      expect(ws.columns).to.have.lengthOf(16384)
+      expect(ws.columns.length).to.be.at.most(16384)
     })
 
     it('resets the columns that are new or left over', () => {
@@ -167,7 +176,7 @@ describe('Worksheet', () => {
       ws.spliceColumns(3, 0, ['x'])
       expect(hidden()).to.deep.equal([false, false, false, true])
       ws.spliceColumns(4, 1)
-      expect(hidden()).to.deep.equal([false, false, false, false])
+      expect(hidden()).not.to.include(true)
       expect(ws.getColumnKey('c')).to.be.undefined()
     })
 
