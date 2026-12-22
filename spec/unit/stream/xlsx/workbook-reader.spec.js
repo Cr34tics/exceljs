@@ -37,7 +37,8 @@ const VALUES = [
   '',
 ]
 
-const part = (xml) => Readable.from([Buffer.from(xml)])
+// in small chunks, as a tag or a text may be cut anywhere
+const part = (xml) => Readable.from(xml.match(/[^]{1,7}/g))
 
 describe('WorkbookReader', () => {
   it('reads the shared strings xlsx.load reads', async () => {
@@ -74,9 +75,9 @@ describe('WorkbookReader', () => {
     it(`finds the sheet of a worksheet by the target ${target}`, async () => {
       const reader = new WorkbookReader()
       await reader._parseRels(
-        // the first has no target, which mustn't matter
+        // one without a target, and one no sheet uses, mustn't matter
         part(
-          `<Relationships><Relationship Id="rId1"/><Relationship Id="rId2" Target="${target}"/></Relationships>`,
+          `<Relationships><Relationship Id="rId1"/><Relationship Id="rId3" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="rId2" Target="${target}"/></Relationships>`,
         ),
       )
       await reader._parseWorkbook(
@@ -91,7 +92,7 @@ describe('WorkbookReader', () => {
         state: 'hidden',
       })
       // which stay as the file has them
-      expect(reader.workbookRels[1].Target).to.equal(target)
+      expect(reader.workbookRels[2].Target).to.equal(target)
     })
   })
 })

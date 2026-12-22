@@ -200,6 +200,13 @@ describe('Cell', () => {
     expect(a1.master).to.equal(a1)
   })
 
+  it('takes a hyperlink with an empty text', () => {
+    const a1 = sheetMock.getCell('A1')
+    a1.value = { text: '', hyperlink: 'http://www.link.com' }
+    expect(a1.type).to.equal(Enums.ValueType.Hyperlink)
+    expect(a1.text).to.equal('')
+    expect(a1.hyperlink).to.equal('http://www.link.com')
+  })
   it('upgrades from string to hyperlink', () => {
     sheetMock.getRow(1)
     sheetMock.getColumn(1)

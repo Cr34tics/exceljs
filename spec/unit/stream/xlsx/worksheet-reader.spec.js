@@ -6,12 +6,12 @@ async function read(strings, type = 'inlineStr') {
     (string, i) =>
       `<row r="${i + 1}"><c r="A${i + 1}" t="${type}"><is>${string}</is></c></row>`,
   )
+  const xml = `<worksheet><sheetData>${rows.join('')}</sheetData></worksheet>`
   const reader = new WorksheetReader({
     workbook: {},
     id: 1,
-    iterator: [
-      `<worksheet><sheetData>${rows.join('')}</sheetData></worksheet>`,
-    ],
+    // in small chunks, as a tag or a text may be cut anywhere
+    iterator: xml.match(/[^]{1,7}/g),
     options: { worksheets: 'emit' },
   })
   const values = []

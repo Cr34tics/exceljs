@@ -105,6 +105,30 @@ const expectations = [
     tests: ['render', 'renderIn', 'parse'],
   },
   {
+    title: 'text that looks like an escape',
+    create() {
+      return new SharedStringXform()
+    },
+    preparedModel: 'a_x000D_b _x000d_ _x0041_x0042_ _x41_',
+    xml: '<si><t>a_x005F_x000D_b _x005F_x000d_ _x005F_x0041_x005F_x0042_ _x41_</t></si>',
+    get parsedModel() {
+      return this.preparedModel
+    },
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
+    title: 'carriage return',
+    create() {
+      return new SharedStringXform()
+    },
+    preparedModel: 'one\r\ntwo',
+    xml: '<si><t xml:space="preserve">one_x000D_\ntwo</t></si>',
+    get parsedModel() {
+      return this.preparedModel
+    },
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
     title: 'no content',
     create() {
       return new SharedStringXform()

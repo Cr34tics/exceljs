@@ -41,6 +41,27 @@ const expectations = [
     },
     tests: ['render', 'renderIn', 'parse'],
   },
+  {
+    title: 'size with a fraction',
+    create() {
+      return new FontXform()
+    },
+    preparedModel: { size: 10.5 },
+    xml: '<font><sz val="10.5"/></font>',
+    get parsedModel() {
+      return this.preparedModel
+    },
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
+    title: 'properties switched off',
+    create() {
+      return new FontXform()
+    },
+    xml: '<font><b val="0"/><i val="1"/><strike val="false"/></font>',
+    parsedModel: { italic: true },
+    tests: ['parse'],
+  },
 ]
 
 describe('FontXform', () => {
