@@ -8,6 +8,7 @@ describe('files of a worksheet', () => {
     'xl/worksheets/sheet1.xml1',
     'a/xl/tables/table1.xml',
     'xl/a/xl/tables/table1.xml',
+    'xl/tables/table1.xml1',
     'xl/a/xl/worksheets/_rels/sheet1.xml.rels',
     'xl/worksheets/_rels/sheet1.xml.rels1',
   ].forEach((name) => {
@@ -20,6 +21,17 @@ describe('files of a worksheet', () => {
       await workbook.xlsx.load(zipSync(files))
       expect(workbook.getWorksheet('S').getCell('A1').value).to.equal(1)
     })
+  })
+
+  it('reads the shared strings from SharedStrings.xml', async () => {
+    const workbook = new ExcelJS.Workbook()
+    workbook.addWorksheet('S').getCell('A1').value = 'a'
+    const buffer = await workbook.xlsx.writeBuffer()
+    const files = unzipSync(new Uint8Array(buffer))
+    files['xl/SharedStrings.xml'] = files['xl/sharedStrings.xml']
+    delete files['xl/sharedStrings.xml']
+    await workbook.xlsx.load(zipSync(files))
+    expect(workbook.getWorksheet('S').getCell('A1').value).to.equal('a')
   })
 
   ;['no relationships', 'no targets'].forEach((what) => {
