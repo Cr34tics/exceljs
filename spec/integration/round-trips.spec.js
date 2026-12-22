@@ -345,6 +345,32 @@ describe('Round trips', () => {
       expect(add).not.to.throw()
     })
 
+    it('takes a footer, a view and a pivot table on a loaded sheet', async () => {
+      const buffer = await write((workbook) => {
+        workbook.addWorksheet('S').addRows([
+          ['a', 'b', 'c'],
+          ['x', 'y', 1],
+        ])
+      })
+      const workbook = await load(buffer)
+      const [worksheet] = workbook.worksheets
+      worksheet.headerFooter.oddFooter = 'Page &P'
+      worksheet.views.push({ showGridLines: false })
+      workbook.views.push({ activeTab: 0 })
+      worksheet.addPivotTable({
+        sourceSheet: worksheet,
+        rows: ['a'],
+        columns: ['b'],
+        values: ['c'],
+        metric: 'sum',
+      })
+      const saved = await workbook.xlsx.writeBuffer()
+      expect(read(saved, SHEET)).to.contain('<oddFooter>Page &amp;P<')
+      expect(read(saved, SHEET)).to.contain('showGridLines="0"')
+      expect(read(saved, WORKBOOK)).to.contain('activeTab="0"')
+      expect(unzipSync(saved)).to.include.keys('xl/pivotTables/pivotTable1.xml')
+    })
+
     it('keeps the request to calculate a workbook when it is opened', async () => {
       const buffer = await write((workbook) => {
         workbook.addWorksheet('a')
