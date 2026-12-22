@@ -56,7 +56,7 @@ const expectations = [
         definedNames: [
           {
             name: '_xlnm.Print_Area',
-            ranges: ["'Rock ''n'' roll'!$A1:$B2"],
+            ranges: ["'Rock ''n'' roll'!$A$1:$B$2"],
             localSheetId: 0,
           },
           {
