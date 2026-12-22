@@ -402,6 +402,9 @@ export interface CellHyperlinkValue {
 export interface CellFormulaValue {
   formula: string
   result?: number | string | boolean | Date | CellErrorValue
+  shareType?: 'shared' | 'array'
+  /** The cells that share the formula, such as `A2:B3` */
+  ref?: string
   date1904?: boolean
 }
 
@@ -488,6 +491,8 @@ export interface Cell extends Style, Address {
   readonly isHyperlink: boolean
   readonly hyperlink: string // todo
   readonly text: string
+  /** `text`, escaped for use in HTML */
+  readonly html: string
   readonly fullAddress: {
     sheetName: string
     address: string
@@ -519,7 +524,9 @@ export interface Cell extends Style, Address {
   /**
    * comment of the cell
    */
-  note: string | Comment
+  get note(): string | Comment
+  /** Set to `undefined` or `null` to remove the note */
+  set note(value: string | Comment | undefined | null)
 
   /**
    * convenience getter to access the formula
@@ -694,7 +701,7 @@ export interface Column {
   /**
    * The cell values in the column
    */
-  values: CellValue
+  values: CellValue[]
 
   /**
    * Column letter key
@@ -1152,7 +1159,7 @@ export interface Cvfo {
   value?: number
 }
 export interface ConditionalFormattingBaseRule {
-  priority: number
+  priority?: number
   style?: Partial<Style>
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
@@ -1320,6 +1327,9 @@ export interface Worksheet {
    *
    * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
    *
+   * Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
+   * print areas and print titles don't move, and formulas keep referring to the same addresses
+   *
    * Also: If the worksheet has more rows than values in the colulmn inserts,
    * the rows will still be shifted as if the values existed
    */
@@ -1363,6 +1373,9 @@ export interface Worksheet {
    * and optionally insert more
    *
    * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+   *
+   * Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
+   * print areas and print titles don't move, and formulas keep referring to the same addresses
    */
   spliceRows(start: number, count: number, ...insert: any[][]): void
 
@@ -1390,9 +1403,10 @@ export interface Worksheet {
   insertRows(pos: number, values: any[], style?: string): Row[]
 
   /**
-   * Duplicate rows and insert new rows
+   * Duplicate a row `count` times (1 by default). The copies replace the rows
+   * below it, unless `insert` is true
    */
-  duplicateRow(rowNum: number, count: number, insert: boolean): void
+  duplicateRow(rowNum: number, count?: number, insert?: boolean): void
 
   /**
    * Get or create row by 1-based index
@@ -1499,8 +1513,9 @@ export interface Worksheet {
     formula: string,
     results?:
       | ((r: number, c: number) => string | number)
-      | number[]
-      | number[][],
+      | (string | number)[]
+      | (string | number)[][],
+    shareType?: 'shared' | 'array',
   ): void
 
   /**
@@ -1508,7 +1523,7 @@ export interface Worksheet {
    */
   addBackgroundImage(imageId: number): void
 
-  getBackgroundImageId(): string
+  getBackgroundImageId(): number | undefined
 
   /**
    * Using the image id from `Workbook.addImage`,
@@ -1518,7 +1533,8 @@ export interface Worksheet {
     imageId: number,
     range:
       | string
-      | ({ editAs?: string } & ImageRange & {
+      | ({ editAs?: string } & Pick<ImagePosition, 'tl'> & {
+            br: { col: number; row: number }
             hyperlinks?: ImageHyperlinkValue
           })
       | ({ editAs?: string } & ImagePosition & {
@@ -1528,7 +1544,7 @@ export interface Worksheet {
 
   getImages(): Array<{
     type: 'image'
-    imageId: string
+    imageId: number
     range: ImageRange
   }>
 
@@ -1540,8 +1556,8 @@ export interface Worksheet {
    * Worksheet protection
    */
   protect(
-    password: string,
-    options: Partial<WorksheetProtection>,
+    password?: string,
+    options?: Partial<WorksheetProtection>,
   ): Promise<void>
   unprotect(): void
 
@@ -1560,7 +1576,7 @@ export interface Worksheet {
   /**
    *  fetch table
    */
-  getTables(): [Table, void][]
+  getTables(): Table[]
   /**
    * add conditionalFormattingOptions
    */
@@ -2120,6 +2136,19 @@ export interface TableColumnProperties {
    * Optional formula for custom functions
    */
   totalsRowFormula?: string
+  /**
+   * Value to show for the totals function until the file is calculated again
+   */
+  totalsRowResult?: CellFormulaValue['result']
+  /**
+   * Formula that Excel fills in for new rows. It doesn't change the rows that
+   * you give to `addTable()`
+   */
+  calculatedColumnFormula?: string
+  /** Whether `calculatedColumnFormula` is an array formula */
+  calculatedColumnFormulaIsArray?: boolean
+  /** Whether `totalsRowFormula` is an array formula */
+  totalsRowFormulaIsArray?: boolean
 
   /**
    * Styles applied to the column
@@ -2165,9 +2194,19 @@ export interface TableProperties {
   rows: any[][]
 }
 
-export type TableColumn = Required<TableColumnProperties>
+export type TableColumn = Required<
+  Omit<
+    TableColumnProperties,
+    | 'calculatedColumnFormula'
+    | 'calculatedColumnFormulaIsArray'
+    | 'totalsRowFormulaIsArray'
+  >
+>
 
-export interface Table extends Required<TableProperties> {
+export interface Table
+  extends
+    Required<Omit<TableProperties, 'columns' | 'rows' | 'style'>>,
+    Required<TableStyleProperties> {
   /**
    * Commit changes
    */
@@ -2175,7 +2214,7 @@ export interface Table extends Required<TableProperties> {
   /**
    * Remove a rows of data
    */
-  removeRows: (rowIndex: number, count: number) => void
+  removeRows: (rowIndex: number, count?: number) => void
   /**
    * Add a row of data, either insert at rowNumber or append
    */
@@ -2191,12 +2230,12 @@ export interface Table extends Required<TableProperties> {
   addColumn: (
     column: TableColumnProperties,
     values: any[],
-    colIndex: number,
+    colIndex?: number,
   ) => void
   /**
    * Remove a column with data
    */
-  removeColumns: (colIndex: number, count: number) => void
+  removeColumns: (colIndex: number, count?: number) => void
 }
 
 export namespace config {

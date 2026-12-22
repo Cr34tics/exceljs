@@ -967,7 +967,7 @@ row.splice(4, 1, 'new value 1', 'new value 2')
 ## 重复行[⬆](#目录)<!-- Link generated with jump2header -->
 
 ```javascript
-duplicateRow(start, (amount = 1), (insert = true))
+duplicateRow(start, (amount = 1), (insert = false))
 
 const wb = new ExcelJS.Workbook()
 const ws = wb.addWorksheet('duplicateTest')
@@ -981,11 +981,11 @@ ws.getCell('A4').value = 'Four'
 ws.duplicateRow(1, 2, false)
 ```
 
-| 参数   | 描述                                                             | 默认值 |
-| ------ | ---------------------------------------------------------------- | ------ |
-| start  | 要复制的行号（Excel中的第一个是1）                               |        |
-| amount | 您要复制行的次数                                                 | 1      |
-| insert | 如果要为重复项插入新行，则为 `true`，否则为 `false` 将替换已有行 | `true` |
+| 参数   | 描述                                                             | 默认值  |
+| ------ | ---------------------------------------------------------------- | ------- |
+| start  | 要复制的行号（Excel中的第一个是1）                               |         |
+| amount | 您要复制行的次数                                                 | 1       |
+| insert | 如果要为重复项插入新行，则为 `true`，否则为 `false` 将替换已有行 | `false` |
 
 ## 定义名称[⬆](#目录)<!-- Link generated with jump2header -->
 

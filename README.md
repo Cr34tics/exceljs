@@ -851,6 +851,8 @@ worksheet.getColumn(7).values = [, , 2, 3, , 5, , 7, , , , 11]
 // cut one or more columns (columns to the right are shifted left)
 // If column properties have been defined, they will be cut or moved accordingly
 // Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+// Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
+// print areas and print titles don't move, and formulas keep referring to the same addresses
 worksheet.spliceColumns(3, 2)
 
 // remove one column and insert two more.
@@ -1100,6 +1102,8 @@ const insertedRowsOriginal = worksheet.insertRows(1, rows, 'o')
 ```javascript
 // Cut one or more rows (rows below are shifted up)
 // Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+// Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
+// print areas and print titles don't move, and formulas keep referring to the same addresses
 worksheet.spliceRows(4, 3)
 
 // remove one row and insert two more.
@@ -1125,7 +1129,7 @@ row.splice(4, 1, 'new value 1', 'new value 2')
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
 ```javascript
-duplicateRow(start, (amount = 1), (insert = true))
+duplicateRow(start, (amount = 1), (insert = false))
 
 const wb = new ExcelJS.Workbook()
 const ws = wb.addWorksheet('duplicateTest')
@@ -1143,7 +1147,7 @@ ws.duplicateRow(1, 2, false)
 | --------- | ------------------------------------------------------------------------------------------------ | ------------- |
 | start     | Row number you want to duplicate (first in excel is 1)                                           |               |
 | amount    | The times you want to duplicate the row                                                          | 1             |
-| insert    | _true_ if you want to insert new rows for the duplicates, or _false_ if you want to replace them | _true_        |
+| insert    | _true_ if you want to insert new rows for the duplicates, or _false_ if you want to replace them | _false_       |
 
 ## Defined Names[⬆](#contents)<!-- Link generated with jump2header -->
 

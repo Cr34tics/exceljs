@@ -413,4 +413,8 @@ describe('Range', () => {
     expect(otherC3F6.contains('blort!$A$1')).to.be.false()
     expect(otherC3F6.contains('blort!$D$5')).to.be.false()
   })
+
+  it('keeps the sheet name given after two corners', () => {
+    expect(new Range('A1', 'B2', 'other').range).to.equal('other!A1:B2')
+  })
 })
