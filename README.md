@@ -2098,6 +2098,8 @@ worksheet.addConditionalFormatting({
 
 Rules of the types beginsWith, endsWith, notContainsText, duplicateValues and uniqueValues in a file are kept as they are.
 
+A containsText or timePeriod rule from a file has its formula in `formulae`. After a change of `text` or `timePeriod`, delete `formulae` to get a new one.
+
 A rule with `stopIfTrue: true` keeps the rules with a lower priority from being applied to a cell that it matches.
 
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->

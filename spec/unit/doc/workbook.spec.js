@@ -292,6 +292,17 @@ describe('Workbook', () => {
       ])
     })
 
+    it('moves with names that spell it in another case', () => {
+      const wb = new Excel.Workbook()
+      const ws = wb.addWorksheet('Data')
+      wb.definedNames.add('data!A1', 'x')
+      wb.definedNames.add('DATA!A2', 'x')
+      ws.name = 'New'
+      expect(wb.definedNames.model).to.deep.equal([
+        { name: 'x', ranges: ['New!$A$1:$A$2'] },
+      ])
+    })
+
     it('must be text in a model too', () => {
       const wb = new Excel.Workbook()
       const sheet = wb.addWorksheet('a').model
