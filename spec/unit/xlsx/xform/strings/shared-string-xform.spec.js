@@ -164,6 +164,15 @@ const expectations = [
     parsedModel: 'ab',
     tests: ['parse'],
   },
+  {
+    title: 'text around an unknown element',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>a<x/>b</t></si>',
+    parsedModel: 'ab',
+    tests: ['parse'],
+  },
 ]
 
 describe('SharedStringXform', () => {

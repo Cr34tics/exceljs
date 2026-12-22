@@ -196,6 +196,20 @@ const expectations = [
     tests: ['render', 'renderIn'],
   },
   {
+    title: 'Hyperlink whose text is null',
+    create() {
+      return new CellXform()
+    },
+    preparedModel: {
+      address: 'A1',
+      type: Enums.ValueType.Hyperlink,
+      text: null,
+      hyperlink: 'http://www.link.com',
+    },
+    xml: '<c r="A1" t="str"><v/></c>',
+    tests: ['render', 'renderIn'],
+  },
+  {
     title: 'Inline String with RichText',
     create() {
       return new CellXform()

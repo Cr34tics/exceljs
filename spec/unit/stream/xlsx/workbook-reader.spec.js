@@ -7,12 +7,13 @@ const STRINGS = `<sst>
   <si><t>text</t></si>
   <si>
     <r><t>plain</t></r>
-    <r><rPr><strike/><color rgb="FFFF0000"/><rFont val="Arial"/><charset val="1"/></rPr><t>red</t></r>
+    <r><rPr><strike/><color rgb="FFFF0000"/><rFont val="Arial"/><family val="0"/><charset val="1"/></rPr><t>red</t></r>
     <r><rPr><color theme="1"/></rPr><t>theme</t></r>
   </si>
   <si><t>役割</t><rPh sb="0" eb="2"><t>ヤクワリ</t></rPh><phoneticPr fontId="1"/></si>
   <si><t>a_x000D_b</t></si>
   <si/>
+  <si><toString/><t>a<x/>b</t></si>
 </sst>`
 
 const VALUES = [
@@ -25,6 +26,7 @@ const VALUES = [
           strike: true,
           color: { argb: 'FFFF0000' },
           name: 'Arial',
+          family: 0,
           charset: 1,
         },
         text: 'red',
@@ -35,6 +37,7 @@ const VALUES = [
   '役割',
   'a\rb',
   '',
+  'ab',
 ]
 
 // in small chunks, as a tag or a text may be cut anywhere

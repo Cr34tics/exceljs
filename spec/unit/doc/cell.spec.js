@@ -204,6 +204,7 @@ describe('Cell', () => {
     ['', ''],
     [0, '0'],
     [undefined, ''],
+    [null, ''],
     [{ richText: [{ text: 'a' }, { text: 'b' }] }, 'ab'],
   ].forEach(([text, string]) => {
     it(`takes a hyperlink with the text ${JSON.stringify(text)}`, () => {
