@@ -370,31 +370,34 @@ describe('Workbook', () => {
         filename: TEST_XLSX_FILE_NAME,
         useStyles: true,
       })
-      const style = { font: {} }
-      ;[undefined, '0.0', '0.000'].forEach((numFmt, i) => {
-        style.numFmt = numFmt
-        style.font.size = 10 + i
+      const addSheet = (style) => {
         const ws = wb.addWorksheet()
         ws.addConditionalFormatting({
           ref: 'A1',
           rules: [{ type: 'expression', formulae: ['TRUE'], style }],
         })
         ws.commit()
-      })
+      }
+
+      const style = Object.create({ numFmt: '0.0' })
+      style.font = { size: 10 }
+      addSheet(style)
+      style.numFmt = '0.000'
+      style.font.size = 11
+      addSheet(style)
       await wb.commit()
+      expect(Object.keys(style)).to.deep.equal(['font', 'numFmt'])
 
       const wb2 = new ExcelJS.Workbook()
       await wb2.xlsx.readFile(TEST_XLSX_FILE_NAME)
       const styles = wb2.worksheets.map(
         (ws) => ws.conditionalFormattings[0].rules[0].style,
       )
+      expect(styles.map(({ font }) => font.size)).to.deep.equal([10, 11])
       expect(styles.map(({ numFmt }) => numFmt)).to.deep.equal([
-        null,
         { id: 164, formatCode: '0.0' },
         { id: 165, formatCode: '0.000' },
       ])
-      expect(styles.map(({ font }) => font.size)).to.deep.equal([10, 11, 12])
-      expect(style).to.deep.equal({ font: { size: 12 }, numFmt: '0.000' })
     })
   })
 })
