@@ -56,14 +56,14 @@ describe('WorksheetReader', () => {
   })
 
   it('reads the text of an inline string as xlsx.load does', async () => {
-    // &lt; as text, and an escape load() decodes in rich text only
+    // &lt; as text, and escapes
     expect(
       await read([
         '<t>&amp;lt;</t>',
         '<t>_x000D_</t>',
         '<r><t>_x000D_</t></r>',
       ]),
-    ).to.deep.equal(['&lt;', '_x000D_', { richText: [{ text: '\r' }] }])
+    ).to.deep.equal(['&lt;', '\r', { richText: [{ text: '\r' }] }])
   })
 
   it('reads the text of an <is> in a cell of another type', async () => {

@@ -1,5 +1,6 @@
 const fs = require('fs')
-const { Readable } = require('stream')
+const { PassThrough, Readable } = require('stream')
+const consumers = require('stream/consumers')
 const zlib = require('zlib')
 const { strFromU8, strToU8 } = require('fflate')
 
@@ -765,13 +766,15 @@ describe('WorkbookReader', () => {
 
     it('should read inline strings as xlsx.load does', async () => {
       const buffer = await workbookOf(
-        `<sheetData><row r="1"><c r="A1" t="inlineStr"><is>${RUNS}</is></c><c r="B1" t="inlineStr"><is><t>&amp;lt;_x000D_</t></is></c><c r="C1"><v>1</v></c></row></sheetData>`,
+        `<sheetData><row r="1"><c r="A1" t="inlineStr"><is>${RUNS}</is></c><c r="B1" t="inlineStr"><is><t>&amp;lt;_x000D_</t></is></c><c r="C1" t="str"><v>&amp;lt;_x000D_</v></c><c r="D1" t="str"><f>E1</f><v>&amp;lt;_x000D_</v></c><c r="E1"><v>1</v></c></row></sheetData>`,
       )
       const { values } = await streamWorksheet(buffer)
       expect(values).to.deep.equal({
         A1: RICH_TEXT,
-        B1: '&lt;_x000D_',
-        C1: 1,
+        B1: '&lt;\r',
+        C1: '&lt;\r',
+        D1: { formula: 'E1', result: '&lt;\r' },
+        E1: 1,
       })
       expect(await loadValues(buffer)).to.deep.equal(values)
     })
@@ -784,6 +787,40 @@ describe('WorkbookReader', () => {
         ),
       )
       expect(values).to.deep.equal({ A1: RICH_TEXT, B1: '役割', C1: 1 })
+    })
+  })
+
+  describe('with rows streamed to another workbook', () => {
+    ;[true, false].forEach((useSharedStrings) => {
+      it(`should keep every text with useSharedStrings: ${useSharedStrings}`, async () => {
+        const values = [
+          'one\r\ntwo',
+          '_x000D_ &lt; <b>',
+          { richText: [{ text: 'a\r' }, { font: { bold: true }, text: 'b' }] },
+          { richText: [{ text: 'c' }] },
+          { formula: 'A1', result: 'one\r\ntwo _x000D_' },
+        ]
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('sheet').addRow(values)
+        const stream = new PassThrough()
+        const copied = consumers.buffer(stream)
+        const writer = new ExcelJS.stream.xlsx.WorkbookWriter({
+          stream,
+          useSharedStrings,
+        })
+        for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([Buffer.from(await wb.xlsx.writeBuffer())]),
+        )) {
+          const copy = writer.addWorksheet(worksheet.name)
+          for await (const row of worksheet) {
+            copy.addRow(row.values.slice(1)).commit()
+          }
+          copy.commit()
+        }
+        await writer.commit()
+        const { values: loaded } = (await loadWorksheet(await copied)).getRow(1)
+        expect(loaded.slice(1)).to.deep.equal(values)
+      })
     })
   })
 

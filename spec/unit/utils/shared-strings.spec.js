@@ -15,6 +15,17 @@ describe('SharedStrings', () => {
     expect(ss.totalRefs).to.equal(3)
   })
 
+  it('Goes by the content of rich text', () => {
+    const ss = new SharedStrings()
+    const rich = (text) => ({ richText: [{ text }] })
+
+    expect(ss.add(rich('one'))).to.equal(0)
+    expect(ss.add(rich('two'))).to.equal(1)
+    expect(ss.add(rich('one'))).to.equal(0)
+    expect(ss.add('[object Object]')).to.equal(2)
+    expect(ss.add(JSON.stringify(rich('one')))).to.equal(3)
+  })
+
   it('Does not escape values', () => {
     // that's the job of the xml utils
     const ss = new SharedStrings()

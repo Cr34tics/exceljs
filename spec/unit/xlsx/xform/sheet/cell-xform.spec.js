@@ -147,6 +147,20 @@ const expectations = [
     options: { hyperlinkMap: fakeHyperlinkMap, styles: fakeStyles },
   },
   {
+    title: 'Hyperlink with RichText, not shared',
+    create() {
+      return new CellXform()
+    },
+    preparedModel: {
+      address: 'A1',
+      type: Enums.ValueType.Hyperlink,
+      text: { richText: [{ text: 'link' }] },
+      hyperlink: 'http://www.link.com',
+    },
+    xml: '<c r="A1" t="inlineStr"><is><r><t>link</t></r></is></c>',
+    tests: ['render', 'renderIn'],
+  },
+  {
     title: 'Inline String with RichText',
     create() {
       return new CellXform()

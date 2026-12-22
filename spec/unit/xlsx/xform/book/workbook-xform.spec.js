@@ -36,10 +36,16 @@ describe('WorkbookXform', () => {
   testXformHelper(expectations)
 
   // localSheetId counts every sheet, also one that isn't a worksheet
-  it('gives a sheet after a chartsheet its own print area and titles', () => {
+  it('gives a sheet after a chartsheet its own print area, titles and tab', () => {
     const first = {}
     const third = {}
+    const views = [
+      { activeTab: 2, firstSheet: 1 },
+      { activeTab: 0, firstSheet: 3 },
+      {},
+    ]
     new WorkbookXform().reconcile({
+      views,
       workbookRels: [
         { Id: 'rId1', Target: 'worksheets/sheet1.xml' },
         { Id: 'rId2', Target: 'chartsheets/sheet1.xml' },
@@ -73,5 +79,10 @@ describe('WorkbookXform', () => {
       printTitlesRow: '1:2',
     })
     expect(first.pageSetup).to.equal(undefined)
+    expect(views).to.deep.equal([
+      { activeTab: 1, firstSheet: 1 },
+      { activeTab: 0, firstSheet: 1 },
+      {},
+    ])
   })
 })
