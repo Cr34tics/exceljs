@@ -165,6 +165,32 @@ describe('Workbook', () => {
       expect(ws2.getCell('B5').value).to.be.null()
     })
 
+    it('styles of empty cells with a note that are not in the file', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const SHEET = 'xl/worksheets/sheet1.xml'
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getColumn(3).numFmt = '0.00%'
+      ws.getColumn(4).width = 20
+      ws.getRow(5).numFmt = '0.0'
+      ;['C2', 'C5', 'D2'].forEach((address) => {
+        ws.getCell(address).note = 'note'
+      })
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      const xml = strFromU8(parts[SHEET])
+        .replace(/<c [^>]*>/g, '')
+        // in any order
+        .replace(/(<col [^>]*>)(<col [^>]*>)/, '$2$1')
+      parts[SHEET] = strToU8(xml)
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const numFmt = (address) => wb2.getWorksheet('s').getCell(address).numFmt
+      expect(numFmt('C2')).to.equal('0.00%')
+      expect(numFmt('C5')).to.equal('0.0')
+      expect(numFmt('D2')).to.be.undefined()
+    })
+
     it('notes and tables with absolute paths, as openpyxl writes them', async () => {
       const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
       const wb = new ExcelJS.Workbook()
@@ -231,7 +257,7 @@ describe('Workbook', () => {
         ;['xl/workbook.xml', 'xl/_rels/workbook.xml.rels'].forEach((part) => {
           const xml = strFromU8(parts[part]).replace(
             '</sheets>',
-            `</sheets><definedNames>${names}</definedNames>`,
+            () => `</sheets><definedNames>${names}</definedNames>`,
           )
           parts[part] = strToU8(edit(part, xml))
         })
@@ -252,8 +278,25 @@ describe('Workbook', () => {
         expect(await save(several)).to.deep.equal(["'a'!$A$1:$B$2,'a'!$D$1"])
 
         // how exceljs used to write them
-        const old = await load(area("'a'!$A1:$B2") + area("'a'!$D1:$E2"))
+        const old = await load(area("'a'!$A1:$B2") + area("'a'!$$D$1:$$E$2"))
         expect(old.worksheets[0].pageSetup.printArea).to.equal('A1:B2&&D1:E2')
+
+        const titles = await load(
+          area("'a'!$$A:$$B,'a'!$$1:$$2").replace('Area', 'Titles'),
+        )
+        const { printTitlesRow, printTitlesColumn } =
+          titles.worksheets[0].pageSetup
+        expect([printTitlesColumn, printTitlesRow]).to.deep.equal([
+          'A:B',
+          '1:2',
+        ])
+
+        const columns = await load(area('a!$A:$C,a!$1:$3'))
+        expect(columns.worksheets[0].pageSetup.printArea).to.equal('A:C&&1:3')
+        expect(await save(columns)).to.deep.equal(["'a'!$A:$C,'a'!$1:$3"])
+
+        const deleted = await load(area('a!$A$1:$B$2,a!#REF!,#REF!'))
+        expect(deleted.worksheets[0].pageSetup.printArea).to.equal('A1:B2')
       })
 
       it('leaves out what is not an area', async () => {
@@ -311,6 +354,24 @@ describe('Workbook', () => {
           "'it''s'!$A$1:$B$2",
           "'it''s'!$A:$B,'it''s'!$1:$1",
         ])
+      })
+
+      it('writes the sheet name once', async () => {
+        const wb = new ExcelJS.Workbook()
+        const { pageSetup } = wb.addWorksheet('a,!')
+        pageSetup.printArea = "'a,!'!A1:B2&&'a,!'!D1,"
+        pageSetup.printTitlesRow = "'a,!'!$1:$2"
+
+        expect(await save(wb)).to.deep.equal([
+          "'a,!'!$A$1:$B$2,'a,!'!$D$1",
+          "'a,!'!$1:$2",
+        ])
+      })
+
+      it('writes no name without an area', async () => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('a').pageSetup.printArea = ' && '
+        expect(await save(wb)).to.be.null()
       })
     })
 

@@ -1,6 +1,7 @@
 const { createSheetMock } = require('../../utils/index')
 
 const Anchor = verquire('doc/anchor')
+const Excel = verquire('exceljs')
 
 describe('Anchor', () => {
   describe('colWidth', () => {
@@ -40,17 +41,28 @@ describe('Anchor', () => {
       expect(anchor.rowHeight).to.equal(worksheet.getRow(1).height * 10000)
     })
   })
-  it('does not create the column and row that it is in', () => {
+  // GHSA-cqmf-h7c5-g7xx: an index from a file can be huge
+  it('should not create the column and row it is at', () => {
+    const read = (nativeCol, nativeRow) => {
+      const worksheet = new Excel.Workbook().addWorksheet('S')
+      const { col, row } = new Anchor(worksheet, {
+        nativeCol,
+        nativeColOff: 320000,
+        nativeRow,
+        nativeRowOff: 90000,
+      })
+      const { columns, rowCount } = worksheet
+      return [col, row, columns && columns.length, rowCount]
+    }
+    expect(read(2, 1)).to.deep.equal([2.5, 1.5, null, 0])
+    expect(read(1e9, 1e9)).to.deep.equal([1e9 + 0.5, 1e9 + 0.5, null, 0])
+  })
+  it('should take the default size for a column or row of size 0', () => {
     const worksheet = createSheetMock()
-    const anchor = new Anchor(worksheet, {
-      nativeCol: 2000000000,
-      nativeRow: 4294967290,
-    })
-
-    expect(anchor.col).to.equal(2000000000)
-    expect(anchor.row).to.equal(4294967290)
-    expect(worksheet.columns).to.deep.equal([])
-    expect(worksheet.rows).to.deep.equal([])
+    worksheet.getColumn(1).width = 0
+    worksheet.getRow(1).height = 0
+    const anchor = new Anchor(worksheet, { col: 0.5, row: 0.5 })
+    expect([anchor.col, anchor.row]).to.deep.equal([0.5, 0.5])
   })
   describe('resize worksheet`s cells', () => {
     const context = this

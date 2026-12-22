@@ -126,15 +126,15 @@ module.exports = {
         }
         return column
       },
+      findRow(rowNumber) {
+        return this.rows[rowNumber - 1]
+      },
       getRow(rowNumber) {
         let row = this.rows[rowNumber - 1]
         if (!row) {
           row = this.rows[rowNumber - 1] = new Row(this, rowNumber)
         }
         return row
-      },
-      findRow(rowNumber) {
-        return this.rows[rowNumber - 1]
       },
       getCell(rowNumber, colNumber) {
         return this.getRow(rowNumber).getCell(colNumber)

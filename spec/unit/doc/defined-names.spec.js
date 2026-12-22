@@ -140,6 +140,7 @@ describe('DefinedNames', () => {
       { name: 'eq', ranges: ['"="'] },
       { name: 'ref', ranges: ['#REF!'] },
       { name: 'lower', ranges: ['Sheet3!$a$1:$b$200000'] },
+      { name: 'lower cell', ranges: ['Sheet3!$c$3'] },
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ]
@@ -148,6 +149,12 @@ describe('DefinedNames', () => {
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ])
+  })
+
+  it('does not add half a range', () => {
+    const dn = new DefinedNames()
+    ;['S!A1:B', 'S!A:B5', 'S!A0:B5'].forEach((range) => dn.add(range, 'n'))
+    expect(dn.model).to.deep.equal([])
   })
 
   describe('with a range of more than 100,000 cells', () => {
@@ -328,6 +335,19 @@ describe('DefinedNames', () => {
     expect(dn.getNamesEx({ sheetName: "it's", row: 1, col: 1 })).to.deep.equal([
       'n',
     ])
+  })
+
+  it('has names on a sheet with the name of a built-in property', () => {
+    ;['constructor', '__proto__'].forEach((sheetName) => {
+      const dn = new DefinedNames()
+      dn.add('s!A1', 'n')
+      dn.add(`${sheetName}!A1`, 'x')
+      expect(dn.getNames(`${sheetName}!A1`)).to.deep.equal(['x'])
+
+      dn.remove(`${sheetName}!A1`, 'x')
+      dn.remove(`${sheetName}!A1`, 'n')
+      expect(dn.model).to.deep.equal([{ name: 'n', ranges: ['s!$A$1'] }])
+    })
   })
 
   it('removes a range', () => {

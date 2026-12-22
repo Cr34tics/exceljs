@@ -501,29 +501,76 @@ describe('WorksheetWriter', () => {
     })
   })
 
-  it('writes rows without values', async () => {
-    const { PassThrough } = require('stream')
-    const stream = new PassThrough()
-    const chunks = []
-    stream.on('data', (chunk) => chunks.push(chunk))
-    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
-      stream,
-      useStyles: true,
-    })
-    const ws = wb.addWorksheet('s')
-    ws.addRow([1])
-    ws.getRow(2).hidden = true
-    ws.getCell('A3').font = { bold: true }
-    ws.getRow(4)
-    ws.commit()
-    await wb.commit()
+  describe('Written file', () => {
+    // write a sheet that fill() makes
+    const write = async (fill, name = 's') => {
+      const { PassThrough } = require('stream')
+      const stream = new PassThrough()
+      const chunks = []
+      stream.on('data', (chunk) => chunks.push(chunk))
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream,
+        useStyles: true,
+      })
+      const ws = wb.addWorksheet(name)
+      fill(ws, wb)
+      ws.commit()
+      await wb.commit()
+      return Buffer.concat(chunks)
+    }
 
-    const loaded = new ExcelJS.Workbook()
-    await loaded.xlsx.load(Buffer.concat(chunks))
-    const sheet = loaded.getWorksheet('s')
-    expect(sheet.getRow(2).hidden).to.be.true()
-    expect(sheet.getCell('A3').font.bold).to.be.true()
-    expect(sheet.findRow(4)).to.be.undefined()
+    const load = async (...args) => {
+      const loaded = new ExcelJS.Workbook()
+      await loaded.xlsx.load(await write(...args))
+      return loaded.worksheets[0]
+    }
+
+    it('has rows without values', async () => {
+      const sheet = await load((ws) => {
+        ws.addRow([1])
+        ws.getRow(2).hidden = true
+        ws.getCell('A3').font = { bold: true }
+        ws.getRow(4)
+      })
+      expect(sheet.getRow(2).hidden).to.be.true()
+      expect(sheet.getCell('A3').font.bold).to.be.true()
+      expect(sheet.findRow(4)).to.be.undefined()
+    })
+
+    it('has merges without a sheet name', async () => {
+      const sheet = await load((ws) => ws.mergeCells('s!A1:B2'))
+      expect(sheet.model.merges).to.deep.equal(['A1:B2'])
+    })
+
+    it('has rows after a merge of whole columns', async () => {
+      const sheet = await load((ws) => {
+        ws.addRow([1, 2])
+        ws.mergeCells('A:B')
+        ws.addRow([3])
+      })
+      expect(sheet.model.merges).to.deep.equal(['A1:B1048576'])
+      expect(sheet.getCell('B1').value).to.equal(1)
+      expect(sheet.rowCount).to.equal(2)
+    })
+
+    it('has notes before the background, as Excel wants them', async () => {
+      const { strFromU8, unzipSync } = require('fflate')
+      const file = await write((ws, wb) => {
+        ws.getCell('B2').note = 'note'
+        ws.addBackgroundImage(wb.addImage({ base64: 'eA==', extension: 'png' }))
+      })
+      expect(strFromU8(unzipSync(file)['xl/worksheets/sheet1.xml'])).to.match(
+        /<legacyDrawing [^>]*><picture [^>]*><\/worksheet>$/,
+      )
+    })
+
+    it('can have a number for a name', async () => {
+      const sheet = await load((ws) => {
+        ws.getCell('A1').name = 'n'
+      }, 2020)
+      expect(sheet.name).to.equal('2020')
+      expect(sheet.getCell('A1').name).to.equal('n')
+    })
   })
 
   describe('Page Breaks', () => {

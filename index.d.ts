@@ -1409,7 +1409,7 @@ export interface Worksheet {
   /**
    * Duplicate rows and insert new rows
    */
-  duplicateRow(rowNum: number, count: number, insert: boolean): void
+  duplicateRow(rowNum: number, count?: number, insert?: boolean): void
 
   /**
    * Get or create row by 1-based index
@@ -1862,8 +1862,9 @@ export interface Location {
 }
 
 export interface CellMatrix {
-  // whole rows and ranges of more than 100,000 cells, which have no objects for
-  // their cells
+  // whole rows and ranges of more than 100,000 cells, and what is left of them
+  // after a removal or a splice. Their cells have no objects: findCellAt(),
+  // forEach() and map() leave them out.
   bigRanges: Range[]
   addCell(addressStr: string): void
   getCell(addressStr: string): Cell
@@ -1878,7 +1879,6 @@ export interface CellMatrix {
   findCellEx(address: string | Location, create: boolean): Cell | undefined
   getCellAt(sheetName: string, rowNumber: number, colNumber: number): Cell
   removeCellEx(address: string | Location): void
-  // these two leave out the big ranges
   forEach(callback: (cell: Cell) => void): void
   map<T>(callback: (cell: Cell) => T): T[]
   findSheet(address: string | Location, create: boolean): Cell[] | undefined
@@ -1907,7 +1907,7 @@ export interface DefinedNames {
   removeEx(location: string | Location, name: string): void
   removeAllNames(location: string | Location): void
 
-  // leaves out whole rows and ranges of more than 100,000 cells, see getRanges()
+  // leaves out the cells of CellMatrix.bigRanges, see getRanges()
   forEach(callback: (name: string, cell: Cell) => void): void
 
   // get all the names of a cell

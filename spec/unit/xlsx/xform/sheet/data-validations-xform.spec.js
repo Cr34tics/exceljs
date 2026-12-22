@@ -1,6 +1,7 @@
 const testXformHelper = require('../test-xform-helper')
 
 const DataValidationsXform = verquire('xlsx/xform/sheet/data-validations-xform')
+const DataValidations = verquire('doc/data-validations')
 
 const expectations = [
   {
@@ -159,11 +160,11 @@ const expectations = [
     },
     xml: `
       <dataValidations count="2">
-        <dataValidation type="whole" sqref="A1">
+        <dataValidation type="whole" sqref="B2:B1048576">
           <formula1>5</formula1>
           <formula2>10</formula2>
         </dataValidation>
-        <dataValidation type="whole" sqref="B2:B1048576">
+        <dataValidation type="whole" sqref="A1">
           <formula1>5</formula1>
           <formula2>10</formula2>
         </dataValidation>
@@ -212,6 +213,8 @@ describe('DataValidationsXform', () => {
       model.C10 = any
       model.B9 = { type: 'custom' }
       expect(sqrefs(model)).to.deep.equal(['A2:A20', 'B9', 'B10:C10'])
+      model.C9 = any
+      expect(sqrefs(model)).to.deep.equal(['A2:A20', 'B9', 'C9:C10', 'B10'])
     })
 
     it('different dates', () => {
@@ -241,7 +244,18 @@ describe('DataValidationsXform', () => {
     }
 
     for (const type of ['whole', 'decimal', 'textLength', 'date']) {
-      for (const formula of ['B1', 'MAY1', '$MAY$2020', 'TODAY()-5', 'n-5']) {
+      for (const formula of [
+        'B1',
+        'MAY1',
+        '$MAY$2020',
+        'TODAY()-5',
+        'TODAY()+1825',
+        'MAX(A1:A5)+2000',
+        'n-5',
+        'MonthStart-1',
+        'May.Total-5',
+        'Jan!B5',
+      ]) {
         // eslint-disable-next-line no-await-in-loop
         expect(await read(type, formula)).to.equal(formula)
       }
@@ -251,21 +265,98 @@ describe('DataValidationsXform', () => {
     expect(await read('date', '43831')).to.deep.equal(new Date('2020-01-01'))
   })
 
-  it('keeps relative formulas', async () => {
-    const custom = (sqref, formula) =>
-      `<dataValidation type="custom" sqref="${sqref}"><formula1>${formula}</formula1></dataValidation>`
-    const read = (...validations) =>
-      new DataValidationsXform().parseStream([
-        `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>`,
-      ])
-    const write = (model) =>
-      new DataValidationsXform().toXml(model).match(/<dataValidation .*?n>/g)
+  const custom = (sqref, formula) =>
+    `<dataValidation type="custom" sqref="${sqref}"><formula1>${formula}</formula1></dataValidation>`
+  const read = (...validations) =>
+    new DataValidationsXform().parseStream([
+      `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>`,
+    ])
+  const write = (model) =>
+    new DataValidationsXform().toXml(model).match(/<dataValidation .*?n>/g)
 
+  it('keeps the last validation of a cell', async () => {
+    const validations = [
+      custom('A1:A2', '1'),
+      custom('A2:A200001', '2'),
+      custom('A3', '1'),
+      custom('A5:B6', '3'),
+      custom('A6:B200006', '4'),
+      custom('A7', '5'),
+    ]
+    const last = (model) =>
+      [1, 2, 3, 5, 6, 7, 8, 9].map(
+        (row) => new DataValidations(model).find(`A${row}`)?.formulae[0],
+      )
+    const model = await read(...validations)
+
+    expect(last(model)).to.deep.equal(['1', '2', '1', '3', '4', '5', '4', '4'])
+    expect(write(model)).to.deep.equal(validations)
+
+    // what is left of the first range still comes before the second one
+    new DataValidations(model).remove('A9')
+    new DataValidations(model).remove('A3:A4')
+    const expected = ['1', '2', undefined, '3', '4', '5', '4', undefined]
+    expect(last(model)).to.deep.equal(expected)
+    expect(last(await read(...write(model)))).to.deep.equal(expected)
+
+    const areas = ['A1:A200000', 'A1:A200001', 'A1:A200000', 'C1:C200000']
+    const same = await read(...areas.map((area, i) => custom(area, i)))
+    expect(last(same)[0]).to.equal('2')
+    // now there are two ranges A1:A200000, and then none
+    new DataValidations(same).remove('A200001')
+    new DataValidations(same).remove('A2')
+    expect(last(same).slice(0, 3)).to.deep.equal(['2', undefined, '2'])
+  })
+
+  it('takes the formulas that a program gives as they read', async () => {
+    const model = await read(custom('A2:A3', 'D2'))
+    const dv = new DataValidations(model)
+    dv.find('A2').formulae = ['E2']
+    dv.add('C5:C9', dv.find('A2'))
+    dv.remove('C7')
+    dv.add('A1', dv.find('A2'))
+    model.F9 = dv.find('A2')
+
+    expect(write(model)).to.deep.equal([
+      custom('C5:C6', 'E2'),
+      custom('C8:C9', 'E5'),
+      custom('A1', 'E2'),
+      custom('A2:A3', 'E2'),
+      custom('F9', 'E2'),
+    ])
+  })
+
+  it('makes a range longer with a copy of its validation', async () => {
+    const copy = ({ ...validation }) => validation
+    const model = await read(
+      custom('C1:C200000', 'D1'),
+      custom('A1:A5', 'D1'),
+      custom('B2:B5', '$D$1'),
+    )
+    const dv = new DataValidations(model)
+    dv.add('A6', copy(dv.find('A5')))
+    dv.add('B1', copy(dv.find('B2')))
+    dv.add('C200001', copy(dv.find('C200000')))
+    dv.add('D7', copy(dv.find('C7')))
+    dv.add('D9', copy(dv.find('C9')))
+    model.D9 = copy(dv.find('A5'))
+
+    expect(write(model)).to.deep.equal([
+      custom('C1:C200000', 'D1'),
+      custom('A1:A6', 'D1'),
+      custom('B1:B5', '$D$1'),
+      custom('D7', 'E7'),
+      custom('D9', 'D1'),
+      custom('C200001', 'D200001'),
+    ])
+  })
+
+  it('keeps relative formulas', async () => {
     // the formula is for A1, the first cell of both areas together
-    const two = await read(custom('C5:C6 A1:B2', 'D1'))
+    const two = await read(custom('C5:C6 A1:B2', 'D1*COUNTIF(A:A,Rates.FY2)'))
     expect(write(two)).to.deep.equal([
-      custom('A1:B2', 'D1'),
-      custom('C5:C6', 'F5'),
+      custom('A1:B2', 'D1*COUNTIF(A:A,Rates.FY2)'),
+      custom('C5:C6', 'F5*COUNTIF(C:C,Rates.FY2)'),
     ])
 
     const one = await read(custom('A1:A5', 'D1'))
@@ -283,12 +374,18 @@ describe('DataValidationsXform', () => {
   })
 
   it('writes the text of a date as a date', () => {
-    ;['2020-01-01', '2020-01-01T00:00:00Z', 'Jan 1, 2020 UTC'].forEach(
-      (date) => {
-        const model = { A1: { type: 'date', formulae: [date] } }
-        expect(new DataValidationsXform().toXml(model)).to.contain('>43831<')
-      },
-    )
+    ;[
+      '2020-01-01',
+      '2020-01-01T00:00:00Z',
+      'Jan 1, 2020 UTC',
+      'Jan. 1 20 UTC',
+      'Jan-01-2020 UTC',
+      'January/1/2020 UTC',
+      'Jan1, 2020 UTC',
+    ].forEach((date) => {
+      const model = { A1: { type: 'date', formulae: [date] } }
+      expect(new DataValidationsXform().toXml(model)).to.contain('>43831<')
+    })
   })
 
   it('reads a list of ranges in another format', async () => {

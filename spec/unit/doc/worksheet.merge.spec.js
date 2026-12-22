@@ -294,6 +294,17 @@ describe('Worksheet', () => {
       expect(ws.getCell('F1').isMerged).to.be.true()
     })
 
+    it('can have whole columns', () => {
+      ws.getCell('F1').font = { bold: true }
+      ws.getCell('G4').value = 4
+      ws.mergeCells('F:G')
+
+      expect(ws.rowCount).to.equal(4)
+      expect(ws.model.merges).to.include('F1:G1048576')
+      expect(ws.getCell('G4').font.bold).to.be.true()
+      expect(ws.getCell('G5').master).to.equal(ws.getCell('F1'))
+    })
+
     it('unmerges from a cell that is not there', () => {
       ws.unMergeCells('C500')
 
@@ -360,6 +371,43 @@ describe('Worksheet', () => {
       ws.getRow(1).values = [1, 2, 3]
       expect(ws.getCell('B1').value).to.equal(2)
       expect(ws.getCell('B1').isMerged).to.be.true()
+    })
+
+    it('keeps its value and style without its first row and column', () => {
+      ws.getCell('B2').font = { bold: true }
+      ws.spliceRows(2, 1)
+      expect(ws.getCell('C500').value).to.equal('B2')
+      expect(ws.getCell('B2').font.bold).to.be.true()
+      ws.spliceColumns(2, 1)
+      expect(ws.model.merges).to.deep.equal(['B2:B1048575'])
+      expect(ws.getCell('B2').value).to.equal('B2')
+
+      ws.spliceRows(2, 1048573)
+      expect(ws.hasMerges).to.be.false()
+      expect(ws.getCell('B2').value).to.equal('B2')
+    })
+
+    it('leaves what its new first cell has', () => {
+      ws.getRow(3).values = [1, 'own', 3]
+      ws.getCell('B3').font = { italic: true }
+      ws.spliceRows(2, 1)
+
+      expect(ws.model.merges).to.deep.equal(['B2:C1048575'])
+      expect(ws.getCell('B2').value).to.equal('own')
+      expect(ws.getCell('B2').font).to.deep.equal({ italic: true })
+
+      ws.getCell('B2').value = null
+      ws.getCell('B3').font = { size: 20 }
+      ws.spliceRows(2, 1)
+      expect(ws.getCell('B2').font).to.deep.equal({ size: 20 })
+    })
+
+    it('takes the place of a small merge that does not move', () => {
+      ws.mergeCells('F1:G1')
+      ws.mergeCellsWithoutStyle('H1:I1048576')
+      ws.spliceColumns(4, 2)
+
+      expect(ws.model.merges).to.deep.equal(['B2:C1048576', 'F1:G1048576'])
     })
 
     it('stays if a splice removes nothing or fails', () => {

@@ -293,6 +293,7 @@ describe('WorkbookReader', () => {
     worksheet.getColumn(1).width = 11
     worksheet.getColumn(2).width = 33
     worksheet.getColumn(2).hidden = true
+    worksheet.getColumn(2).numFmt = '0.0'
     worksheet.addRows([[1, 2], [3], [], [4]])
     worksheet.getRow(2).hidden = true
     worksheet.getRow(2).outlineLevel = 1
@@ -307,6 +308,7 @@ describe('WorkbookReader', () => {
 
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(
       Readable.from([Buffer.from(zipSync(parts))]),
+      { styles: 'cache' },
     )
     const rows = []
     for await (const sheet of reader) {
@@ -315,6 +317,7 @@ describe('WorkbookReader', () => {
         expect(sheet.getColumn(1).width).to.equal(9)
         expect(sheet.getColumn(2).width).to.equal(33)
         expect(sheet.getColumn(2).hidden).to.be.true()
+        expect(sheet.getColumn(2).numFmt).to.equal('0.0')
         expect(row.model.hidden).to.equal(row.number === 2)
         expect(row.outlineLevel).to.equal(row.number === 2 ? 1 : 0)
       }
@@ -451,9 +454,18 @@ describe('WorkbookReader', () => {
       '<c r="J1" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>b</t></rPh><phoneticPr fontId="1"/></is></c>',
       '<c r="K1" s="1" t="str"><f>"n/a"</f><v>n/a</v><extLst><ext uri="x"/></extLst></c>',
       '<c r="L1" s="1" t="e"><f>NA()</f><v>#N/A</v></c><extLst><ext uri="x"/></extLst></row><row r="2"><c r="A2"><f>1</f><v>1</v></c>',
+      // no value
+      '<c r="B2" s="1"><f>TODAY()</f><v></v></c>',
+      '<c r="C2" t="b"><f>TRUE</f><v></v></c>',
+      '<c r="D2" t="e"><f>NA()</f><v></v></c>',
+      '<c r="E2" s="1"><v></v></c>',
+      // not a date, as its column is
+      '<c r="M2"><v>5</v></c>',
     ]
     const wb = new ExcelJS.Workbook()
-    wb.addWorksheet('s').getCell('A1').value = new Date()
+    const ws = wb.addWorksheet('s')
+    ws.getColumn(13).numFmt = 'dd/mm/yyyy'
+    ws.getCell('A1').value = new Date()
     const parts = unzipSync(await wb.xlsx.writeBuffer())
     const xml = strFromU8(parts[SHEET])
     parts[SHEET] = strToU8(xml.replace(/<c .*<\/c>/, cells.join('')))
@@ -474,9 +486,9 @@ describe('WorkbookReader', () => {
 
     const loaded = new ExcelJS.Workbook()
     await loaded.xlsx.load(buffer)
-    const { B1, J1, ...rest } = values
-    expect([B1[0], J1[0]]).to.deep.equal(['rich text', 'a'])
-    expect(Object.keys(rest)).to.have.lengthOf(9)
+    const { B1, J1, M2, ...rest } = values
+    expect([B1[0], J1[0], M2[0]]).to.deep.equal(['rich text', 'a', 5])
+    expect(Object.keys(rest)).to.have.lengthOf(12)
     Object.entries(rest).forEach(([address, [value, formula]]) => {
       const cell = loaded.getWorksheet('s').getCell(address)
       expect(formula).to.equal(cell.formula)

@@ -117,8 +117,8 @@ describe('huge ranges in a file', () => {
     )
 
     const { pageSetup } = workbook.getWorksheet('s')
-    expect(pageSetup.printArea).to.equal('A1:B1048576')
-    expect(await save(workbook, BOOK)).to.contain('!$A$1:$B$1048576<')
+    expect(pageSetup.printArea).to.equal('A:B')
+    expect(await save(workbook, BOOK)).to.contain('!$A:$B<')
   })
 
   it('keeps names in the last row', async () => {

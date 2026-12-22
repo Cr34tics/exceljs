@@ -22,6 +22,14 @@ describe('Worksheet', () => {
       expect(columnA()).to.deep.equal([1])
     })
 
+    it('keeps the height of a row that gets new values', () => {
+      ws.getRow(4).height = 30
+      ws.spliceRows(4, 2, ['new'])
+
+      expect(columnA()).to.deep.equal([1, 2, 3, 'new'])
+      expect(ws.getRow(4).height).to.equal(30)
+    })
+
     it('is not slow if the only cells are far to the right', () => {
       for (let i = 6; i <= 3000; i++) ws.getCell(i, 16384).value = i
       ws.mergeCellsWithoutStyle('XFA1:XFB1048576')
@@ -31,7 +39,15 @@ describe('Worksheet', () => {
 
     it('takes a text for a number', () => {
       ws.spliceRows('2', '1')
-      expect(columnA()).to.deep.equal([1, 3, 4, 5])
+      ws.duplicateRow('4')
+      expect(columnA()).to.deep.equal([1, 3, 4, 5, 5])
+      ws.duplicateRow('1', '2')
+      expect(columnA()).to.deep.equal([1, 1, 1, 5, 5])
+      ws.getRow(2).font = { bold: true }
+      expect(ws.insertRow('2', ['a'], 'o').font.bold).to.be.true()
+      expect(ws.insertRows('2', [['b'], ['c']], 'o')).to.have.lengthOf(2)
+      expect(columnA()).to.deep.equal([1, 'b', 'c', 'a', 1, 1, 5, 5])
+      expect(ws.getRow(2).font.bold).to.be.true()
       ws.spliceColumns('1', '1', ['new'])
       expect(columnA()).to.deep.equal(['new'])
     })
@@ -72,6 +88,60 @@ describe('Worksheet', () => {
       expect(columnA()).to.deep.equal([1, 'x', 'y', 3, 4, 5])
       expect(ws.getCell('B5').master).to.equal(ws.getCell('A5'))
       expect(ws.getCell('B6').isMerged).to.be.false()
+    })
+
+    it('ends a merge above the rows inserted in it', async () => {
+      ws.mergeCells('A2:A5')
+      ws.insertRow(4, [7])
+      expect(columnA()).to.deep.equal([1, 2, 2, 7])
+      expect(ws.getCell('A3').master).to.equal(ws.getCell('A2'))
+      ;['A4', 'A5', 'A6'].forEach((address) => {
+        expect(ws.getCell(address).isMerged).to.be.false()
+      })
+
+      // merges on top of each other could not be loaded again
+      const loaded = new Excel.Workbook()
+      await loaded.xlsx.load(await ws.workbook.xlsx.writeBuffer())
+      expect(loaded.worksheets[0].model.merges).to.deep.equal(['A2:A3'])
+    })
+
+    it('replaces as many rows or columns as there are new ones without a count', () => {
+      ws.spliceRows(2, undefined, ['new'], ['too'])
+      expect(columnA()).to.deep.equal([1, 'new', 'too', 4, 5])
+      ws.getRow(1).height = 40
+      ws.duplicateRow(1)
+      expect(columnA()).to.deep.equal([1, 1, 'too', 4, 5])
+      expect(ws.getRow(2).height).to.equal(40)
+      ws.spliceColumns(1, undefined, ['x'])
+      expect(columnA()).to.deep.equal(['x'])
+    })
+
+    it('does nothing without a start', () => {
+      ws.workbook.definedNames.add('blort!$A$1', 'name')
+      ws.spliceRows(undefined, 1)
+      ws.spliceRows()
+      ws.spliceColumns(NaN, 1)
+
+      expect(columnA()).to.deep.equal([1, 2, 3, 4, 5])
+      expect(ws.getCell('A1').name).to.equal('name')
+      expect(() => ws.insertRow(undefined, [1])).to.throw('Invalid Address')
+    })
+
+    it('counts no cells that are gone as merged', () => {
+      const isMerged = (range, method, ...args) => {
+        const sheet = new Excel.Workbook().addWorksheet('merged')
+        sheet.getCell('C1').value = 1
+        sheet.getCell('C9').value = 9
+        sheet.mergeCells(range)
+        sheet[method](...args)
+        return sheet.getCell(range.split(':')[0]).isMerged
+      }
+
+      expect(isMerged('A1:B2', 'spliceRows', 1, 1)).to.be.false()
+      expect(isMerged('A1:A3', 'spliceRows', 2, 2)).to.be.false()
+      expect(isMerged('A8:A9', 'spliceRows', 9, 1)).to.be.false()
+      expect(isMerged('A5:B7', 'spliceRows', 4, 0, [], [])).to.be.false()
+      expect(isMerged('D1:D2', 'spliceColumns', 3, 0, [])).to.be.false()
     })
 
     it('inserts all values of a column', () => {

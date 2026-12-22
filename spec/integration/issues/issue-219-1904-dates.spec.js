@@ -31,6 +31,7 @@ describe('github issues', () => {
       }
       ws.getCell('B5').dataValidation = dataValidation
       ws.getCell('B6').dataValidation = dataValidation
+      ws.getCell('B7').dataValidation = { type: 'date', formulae: [] }
       return wb.xlsx
         .writeFile(TEST_XLSX_FILE_NAME)
         .then(() => {
@@ -47,6 +48,9 @@ describe('github issues', () => {
           ;['B5', 'B6'].forEach((address) => {
             const { formulae } = ws2.getCell(address).dataValidation
             expect(formulae).to.deep.equal(dataValidation.formulae)
+          })
+          expect(ws2.getCell('B7').dataValidation).to.deep.equal({
+            type: 'date',
           })
           const xml = strFromU8(
             unzipSync(fs.readFileSync(TEST_XLSX_FILE_NAME))[

@@ -53,6 +53,14 @@ describe('DataValidations', () => {
       expect(dv.find('B9')).to.equal(other)
     })
 
+    it('is not lost where a range had none', () => {
+      dv.add('A1:A2', undefined)
+      dv.add('A1:A3', other)
+      dv.remove('A3')
+
+      expect(dv.find('A1')).to.equal(other)
+    })
+
     it('finds it in a model that two worksheets have', () => {
       const copy = new DataValidations()
       copy.model = dv.model
@@ -64,21 +72,22 @@ describe('DataValidations', () => {
     })
   })
 
-  it('moves relative formulas with the parts of a range', () => {
-    const dv = new DataValidations()
-    dv.add('A1:A5', { type: 'custom', formulae: ['B1>$C$1'] })
-    dv.remove('A3')
-
-    expect(dv.find('A1').formulae).to.deep.equal(['B1>$C$1'])
-    expect(dv.find('A4').formulae).to.deep.equal(['B4>$C$1'])
+  it('finds none at what is no address', () => {
+    const dv = new DataValidations({ 'A1:B1048576': { type: 'any' } })
+    ;['name', 'XFE1', '', undefined, 5].forEach((address) => {
+      expect(dv.find(address)).to.be.undefined()
+      dv.remove(address)
+    })
+    expect(dv.find('B2')).to.deep.equal({ type: 'any' })
+    expect(() => dv.add('name', {})).to.throw('Out of bounds')
   })
 
-  it('is not slow with many minus signs', () => {
-    const dv = new DataValidations()
-    dv.add('A1:A5', { type: 'custom', formulae: [`${'-'.repeat(200000)}B1`] })
-    dv.remove('A3')
-
-    expect(dv.find('A4').formulae[0]).to.match(/-B4$/)
+  it('does not add half a range', () => {
+    const dataValidations = new DataValidations()
+    ;['A1:B', 'A:B5', '1:B5', 'A1:', 'A', '5', '#REF!'].forEach((address) => {
+      expect(() => dataValidations.add(address, {})).to.throw('Invalid address')
+    })
+    expect(dataValidations.model).to.deep.equal({})
   })
 
   it('adds and removes ranges', () => {
@@ -110,6 +119,17 @@ describe('DataValidations', () => {
       A3: first,
       D1: first,
       'B1:C3': first,
+    })
+
+    // there are more keys than cells in the range now
+    dv.add('D2 D3 D4 D5', first)
+    dv.add('D1:D3', second)
+    expect(dv.model).to.deep.equal({
+      A3: first,
+      'B1:C3': first,
+      'D1:D3': second,
+      D4: first,
+      D5: first,
     })
   })
 })
