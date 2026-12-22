@@ -365,6 +365,17 @@ describe('Range', () => {
     expect(back.range).to.equal(range.range)
   })
 
+  it('puts quotes around a sheet name that starts with a digit', () => {
+    const toString = (sheetName) => `${new Range(1, 1, 2, 2, sheetName)}`
+    expect(toString('2024')).to.equal("'2024'!A1:B2")
+    expect(toString('1a')).to.equal("'1a'!A1:B2")
+    expect(toString('_a')).to.equal("'_a'!A1:B2")
+    expect(toString('Q1')).to.equal('Q1!A1:B2')
+
+    // as in files that earlier versions wrote
+    expect(new Range('2024!A1:B2').sheetName).to.equal('2024')
+  })
+
   it('takes a number for a sheet name, as the streaming writer does', () => {
     expect(new Range(1, 1, 2, 2, 20.26).range).to.equal("'20.26'!A1:B2")
   })
