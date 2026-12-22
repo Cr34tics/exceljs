@@ -165,6 +165,66 @@ describe('Workbook', () => {
       expect(ws2.getCell('B5').value).to.be.null()
     })
 
+    it('texts with a part that is empty in the file', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      const texts = [{ font: { bold: true }, text: 'one' }, { text: 'two' }]
+      ws.getCell('A1').value = { richText: texts }
+      ws.getCell('B2').note = { texts }
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      ;['xl/sharedStrings.xml', 'xl/comments1.xml'].forEach((name) => {
+        const xml = strFromU8(parts[name])
+        expect(xml).to.contain('<t>two</t>')
+        parts[name] = strToU8(xml.replace('<t>two</t>', ''))
+      })
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const wb3 = new ExcelJS.Workbook()
+      await wb3.xlsx.load(await wb2.xlsx.writeBuffer())
+      const ws3 = wb3.getWorksheet('s')
+      expect(ws3.getCell('A1').value.richText[1]).to.deep.equal({ text: '' })
+      expect(ws3.getCell('B2').note.texts[1]).to.deep.equal({ text: '' })
+    })
+
+    it('numbers that are too large for a date', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getColumn(1).numFmt = 'dd/mm/yyyy'
+      ws.getCell('A1').value = 9198765432
+      ws.getCell('A2').value = { formula: 'A1', result: 9198765432 }
+      ws.dataValidations.add('B1', {
+        type: 'date',
+        operator: 'lessThan',
+        formulae: ['9198765432'],
+      })
+
+      const buffer = await wb.xlsx.writeBuffer()
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(buffer)
+      const wb3 = new ExcelJS.Workbook()
+      await wb3.xlsx.load(await wb2.xlsx.writeBuffer())
+      ;[wb2, wb3].forEach((read) => {
+        const { model } = read.getWorksheet('s').dataValidations
+        expect(read.getWorksheet('s').getCell('A1').value).to.equal(9198765432)
+        expect(read.getWorksheet('s').getCell('A2').result).to.equal(9198765432)
+        expect(model.B1.formulae).to.deep.equal(['9198765432'])
+      })
+
+      const { Readable } = require('stream')
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+        { styles: 'cache' },
+      )
+      const values = []
+      for await (const worksheet of reader) {
+        for await (const row of worksheet) values.push(row.getCell(1).value)
+      }
+      expect(values[0]).to.equal(9198765432)
+      expect(values[1].result).to.equal(9198765432)
+    })
+
     it('styles of empty cells with a note that are not in the file', async () => {
       const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
       const SHEET = 'xl/worksheets/sheet1.xml'

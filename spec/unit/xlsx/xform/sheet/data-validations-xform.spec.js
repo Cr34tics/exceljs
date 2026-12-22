@@ -353,6 +353,21 @@ describe('DataValidationsXform', () => {
     ])
   })
 
+  it('gives a validation back to a cell of the range that a program added', () => {
+    const dv = new DataValidations()
+    const formulae = ['INDIRECT(A2)']
+    dv.add('B2:B9', { type: 'custom', formulae })
+    dv.add('B5', dv.find('B4'))
+    dv.add('B10', dv.find('B9'))
+
+    expect(write(dv.model)).to.have.members([
+      custom('B2:B4', 'INDIRECT(A2)'),
+      custom('B5', 'INDIRECT(A5)'),
+      custom('B6:B9', 'INDIRECT(A6)'),
+      custom('B10', 'INDIRECT(A10)'),
+    ])
+  })
+
   it('keeps relative formulas', async () => {
     // the formula is for A1, the first cell of both areas together
     const two = await read(custom('C5:C6 A1:B2', 'D1*COUNTIF(A:A,Rates.FY2)'))
@@ -392,7 +407,7 @@ describe('DataValidationsXform', () => {
 
   it('reads a list of ranges in another format', async () => {
     const model = await new DataValidationsXform().parseStream([
-      '<dataValidations><dataValidation sqref=" A1:A2 $C$1 #REF! "/></dataValidations>',
+      '<dataValidations><dataValidation sqref=" A1:A2 $C$1 #REF! XFE1 A1:XFE2 "/></dataValidations>',
     ])
 
     expect(Object.keys(model)).to.deep.equal(['A1', 'A2', 'C1'])
