@@ -175,6 +175,14 @@ describe('colCache', () => {
       sheetName: 'Sheet !$:1',
       error: '#REF!',
     })
+    // a quote in a quoted name is doubled
+    expect(colCache.decodeEx("'Bob''s ''1'''!$H$1").sheetName).to.equal(
+      "Bob's '1'",
+    )
+    expect(colCache.decodeEx("'Bob''s data'!A1:B2")).to.deep.include({
+      dimensions: 'A1:B2',
+      sheetName: "Bob's data",
+    })
   })
 
   it('gets address structures (and caches them)', () => {

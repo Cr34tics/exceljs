@@ -354,6 +354,21 @@ describe('Range', () => {
     expect(C3F6.intersects(new Range('A1:H8'))).to.be.true()
   })
 
+  // GHSA-mj37-5928-xq9x
+  it('doubles the quotes in a sheet name', () => {
+    const range = new Range(1, 1, 2, 2, "Rock'n'roll")
+    expect(range.range).to.equal("'Rock''n''roll'!A1:B2")
+    expect(range.$shortRange).to.equal("'Rock''n''roll'!$A$1:$B$2")
+
+    const back = new Range(range.range)
+    expect(back.sheetName).to.equal("Rock'n'roll")
+    expect(back.range).to.equal(range.range)
+  })
+
+  it('takes a number for a sheet name, as the streaming writer does', () => {
+    expect(new Range(1, 1, 2, 2, 20.26).range).to.equal("'20.26'!A1:B2")
+  })
+
   it('detects containment', () => {
     const C3F6 = new Range('C3:F6')
 

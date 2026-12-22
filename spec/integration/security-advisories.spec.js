@@ -2,6 +2,7 @@ const { PassThrough } = require('stream')
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
+const StreamBuf = verquire('utils/stream-buf')
 
 // Public advisories of https://github.com/mateocallec/exceljs-hardened that need
 // a crafted file or a whole workbook. The unit specs name the others.
@@ -152,6 +153,79 @@ describe('Security advisories', () => {
         expect(workbook2.created).to.be.a('date')
         expect(workbook2.getWorksheet('Sheet').getCell('A1').value).to.equal(1)
       })
+    })
+  })
+
+  describe('GHSA-mj37-5928-xq9x: quote in a sheet name', () => {
+    const name = "Rock 'n' roll"
+    const fill = (workbook) => {
+      const worksheet = workbook.addWorksheet(name)
+      worksheet.pageSetup.printArea = 'A1:B2'
+      worksheet.pageSetup.printTitlesRow = '1:1'
+      worksheet.pageSetup.printTitlesColumn = 'A:A'
+      worksheet.getCell('A1').value = 1
+      worksheet.getCell('A1').name = 'one'
+      return workbook
+    }
+    const check = (workbook) => {
+      const worksheet = workbook.getWorksheet(name)
+      expect(worksheet.pageSetup.printArea).to.equal('A1:B2')
+      expect(worksheet.pageSetup.printTitlesRow).to.equal('1:1')
+      expect(worksheet.pageSetup.printTitlesColumn).to.equal('A:A')
+      expect(worksheet.getCell('A1').names).to.deep.equal(['one'])
+      expect(workbook.definedNames.getRanges('one').ranges).to.deep.equal([
+        "'Rock ''n'' roll'!$A$1",
+      ])
+    }
+
+    it('is doubled in names, print areas and print titles', async () => {
+      check(await load(await fill(new ExcelJS.Workbook()).xlsx.writeBuffer()))
+    })
+
+    it('is doubled by the streaming writer too', async () => {
+      const stream = new StreamBuf()
+      await fill(new ExcelJS.stream.xlsx.WorkbookWriter({ stream })).commit()
+      check(await load(stream.read()))
+    })
+
+    it('does not make the streaming writer fail for a number as name', async () => {
+      const stream = new StreamBuf()
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+      workbook.addWorksheet(2024).pageSetup.printArea = 'A1:B2'
+      await workbook.commit()
+
+      const worksheet = (await load(stream.read())).getWorksheet('2024')
+      expect(worksheet.pageSetup.printArea).to.equal('A1:B2')
+    })
+
+    it('does not fail the load of a file that earlier versions wrote', async () => {
+      const workbook = new ExcelJS.Workbook()
+      workbook.addWorksheet("Bob's data").pageSetup.printArea = 'A1:B2'
+      const { worksheets } = await load(
+        patch(
+          await workbook.xlsx.writeBuffer(),
+          'xl/workbook.xml',
+          /Bob&apos;&apos;s/,
+          'Bob&apos;s',
+        ),
+      )
+      expect(worksheets[0].name).to.equal("Bob's data")
+      expect(worksheets[0].pageSetup.printArea).to.be.undefined()
+    })
+
+    it('does not reach the XML of a merge in the streaming writer', async () => {
+      const stream = new StreamBuf()
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+      const worksheet = workbook.addWorksheet('Sheet')
+      worksheet.mergeCells(1, 1, 2, 2, `x"/><injected/><mergeCell ref="`)
+      worksheet.mergeCells('Sheet!C1:D2')
+      await workbook.commit()
+
+      expect(
+        strFromU8(unzipSync(stream.read())['xl/worksheets/sheet1.xml']),
+      ).to.contain(
+        '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>',
+      )
     })
   })
 })
