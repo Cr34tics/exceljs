@@ -220,6 +220,9 @@ describe('Cell', () => {
     [{ richText: [{ text: 'a' }, { text: 'b' }] }, 'ab'],
     [{ text: 'a', hyperlink: 'http://www.link.com' }, 'a'],
     [{ formula: '1/0', result: { error: '#DIV/0!' } }, '#DIV/0!'],
+    [{ formula: '1-1', result: 0 }, '0'],
+    [{ formula: '1=2', result: false }, 'false'],
+    [{ formula: 'A1' }, ''],
     [{ error: '#N/A' }, '#N/A'],
   ].forEach(([value, string]) => {
     it(`gives the text of ${JSON.stringify(value)}, merged or not`, () => {

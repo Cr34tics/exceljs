@@ -149,6 +149,8 @@ describe('Workbook', () => {
         ['another'],
       ])
       source.getCell('D1').value = 'C'
+      // blank, so not a row of the table
+      source.getCell('B5').border = { top: { style: 'thin' } }
       workbook.addWorksheet('Sheet2').addPivotTable({
         sourceSheet: source,
         rows: ['A'],
@@ -162,6 +164,7 @@ describe('Workbook', () => {
         Buffer.from(files[filepath]).toString(),
       )
       expect(definition).to.include('<worksheetSource ref="B1:D3"')
+      expect(definition).to.include('recordCount="2"')
       expect(definition.match(/<cacheField name="[^"]*"/g)).to.deep.equal([
         '<cacheField name="A"',
         '<cacheField name="B"',
