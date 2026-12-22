@@ -50,6 +50,24 @@ const expectations = [
     xml: '<date />',
     tests: ['render'],
   },
+  {
+    title: 'unreadable date',
+    create() {
+      return new DateXform({ tag: 'date' })
+    },
+    xml: '<date>garbage</date>',
+    parsedModel: undefined,
+    tests: ['parse'],
+  },
+  {
+    title: 'unreadable date in an attribute',
+    create() {
+      return new DateXform({ tag: 'date', attr: 'val' })
+    },
+    xml: '<date val=""/>',
+    parsedModel: undefined,
+    tests: ['parse'],
+  },
 ]
 
 describe('DateXform', () => {

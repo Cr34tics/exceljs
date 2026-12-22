@@ -870,6 +870,12 @@ export interface PageSetup {
   firstPageNumber: number
 
   /**
+   * Whether `firstPageNumber` is in use: `false` in a file without one, whose
+   * `firstPageNumber` is 1. Any other number is used anyway.
+   */
+  useFirstPageNumber: boolean
+
+  /**
    * How many copies to print
    */
   copies: number
@@ -1154,6 +1160,10 @@ export interface Cvfo {
 export interface ConditionalFormattingBaseRule {
   priority: number
   style?: Partial<Style>
+  /**
+   * Keeps the rules with a lower priority from being applied to a cell that this one matches
+   */
+  stopIfTrue?: boolean
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
   type: 'expression'
@@ -1176,6 +1186,14 @@ export interface Top10RuleType extends ConditionalFormattingBaseRule {
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
   type: 'aboveAverage'
   aboveAverage: boolean
+  /**
+   * Also matches cells that are equal to the average
+   */
+  equalAverage?: boolean
+  /**
+   * Number of standard deviations that a cell has to be above or below the average
+   */
+  stdDev?: number
 }
 
 export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
@@ -1197,6 +1215,21 @@ export interface ContainsTextRuleType extends ConditionalFormattingBaseRule {
   type: 'containsText'
   operator?: ContainsTextOperators
   text?: string
+}
+
+/**
+ * Rules that are written as they are in a file, with a formula for the text ones
+ */
+export interface OtherRuleType extends ConditionalFormattingBaseRule {
+  type:
+    | 'beginsWith'
+    | 'endsWith'
+    | 'notContainsText'
+    | 'duplicateValues'
+    | 'uniqueValues'
+  operator?: 'beginsWith' | 'endsWith' | 'notContains'
+  text?: string
+  formulae?: any[]
 }
 
 export interface TimePeriodRuleType extends ConditionalFormattingBaseRule {
@@ -1226,6 +1259,7 @@ export type ConditionalFormattingRule =
   | ColorScaleRuleType
   | IconSetRuleType
   | ContainsTextRuleType
+  | OtherRuleType
   | TimePeriodRuleType
   | DataBarRuleType
 

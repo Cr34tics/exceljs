@@ -30,6 +30,45 @@ const expectations = [
     parsedModel: require('./data/book.2.3.json'),
     tests: ['parse'],
   },
+  {
+    // GHSA-mj37-5928-xq9x
+    title: 'book.3 - quote in a sheet name',
+    create() {
+      return new WorkbookXform()
+    },
+    initialModel: {
+      worksheets: [
+        {
+          name: "Rock 'n' roll",
+          pageSetup: {
+            printArea: 'A1:B2',
+            printTitlesColumn: 'A:B',
+            printTitlesRow: '1:2',
+          },
+        },
+      ],
+      definedNames: [],
+    },
+    get preparedModel() {
+      return {
+        ...this.initialModel,
+        sheets: this.initialModel.worksheets,
+        definedNames: [
+          {
+            name: '_xlnm.Print_Area',
+            ranges: ["'Rock ''n'' roll'!$A$1:$B$2"],
+            localSheetId: 0,
+          },
+          {
+            name: '_xlnm.Print_Titles',
+            ranges: ["'Rock ''n'' roll'!$A:$B", "'Rock ''n'' roll'!$1:$2"],
+            localSheetId: 0,
+          },
+        ],
+      }
+    },
+    tests: ['prepare'],
+  },
 ]
 
 describe('WorkbookXform', () => {
