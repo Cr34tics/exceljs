@@ -171,6 +171,15 @@ describe('colCache', () => {
       row: 1,
       sheetName: 'Sheet !$:1',
     })
+    // with the sheet twice
+    ;['s!A1:s!B2', "'s'!$A$1:'s'!$B$2"].forEach((range) => {
+      expect(colCache.decodeEx(range)).to.deep.include({
+        sheetName: 's',
+        dimensions: 'A1:B2',
+      })
+    })
+    expect(colCache.decodeEx('s!A:s!B').dimensions).to.equal('A1:B1048576')
+
     expect(colCache.decodeEx("'Sheet !$:1'!#REF!")).to.deep.equal({
       sheetName: 'Sheet !$:1',
       error: '#REF!',

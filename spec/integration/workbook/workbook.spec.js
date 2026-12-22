@@ -251,38 +251,41 @@ describe('Workbook', () => {
       expect(numFmt('D2')).to.be.undefined()
     })
 
-    it('notes and tables with absolute paths, as openpyxl writes them', async () => {
-      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
-      const wb = new ExcelJS.Workbook()
-      const ws = wb.addWorksheet('s')
-      ws.getCell('B5').note = 'note'
-      ws.addTable({
-        name: 'T',
-        ref: 'D1',
-        columns: [{ name: 'a' }],
-        rows: [[1]],
-      })
-      const renamed = Object.entries(
-        unzipSync(await wb.xlsx.writeBuffer()),
-      ).map(([name, data]) => [
-        name
-          .replace('comments1', 'comments/comment1')
-          .replace('vmlDrawing1', 'commentsDrawing1'),
-        name.endsWith('sheet1.xml.rels')
-          ? strToU8(
-              strFromU8(data)
-                .replaceAll('"../', '"/xl/')
-                .replace('comments1', 'comments/comment1')
-                .replace('vmlDrawing1', 'commentsDrawing1'),
-            )
-          : data,
-      ])
+    ;[
+      ['openpyxl', 'comments/comment1', 'commentsDrawing1'],
+      ['the Open XML SDK', 'comments1', 'vmldrawing'],
+    ].forEach(([program, comments, drawing]) => {
+      it(`notes and tables with absolute paths, as ${program} writes them`, async () => {
+        const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('s')
+        ws.getCell('B5').note = 'note'
+        ws.addTable({
+          name: 'T',
+          ref: 'D1',
+          columns: [{ name: 'a' }],
+          rows: [[1]],
+        })
+        const renamed = Object.entries(
+          unzipSync(await wb.xlsx.writeBuffer()),
+        ).map(([name, data]) => [
+          name.replace('comments1', comments).replace('vmlDrawing1', drawing),
+          name.endsWith('sheet1.xml.rels')
+            ? strToU8(
+                strFromU8(data)
+                  .replaceAll('"../', '"/xl/')
+                  .replace('comments1', comments)
+                  .replace('vmlDrawing1', drawing),
+              )
+            : data,
+        ])
 
-      const wb2 = new ExcelJS.Workbook()
-      await wb2.xlsx.load(zipSync(Object.fromEntries(renamed)))
-      const ws2 = wb2.getWorksheet('s')
-      expect(ws2.getCell('B5').note).to.equal('note')
-      expect(ws2.getTable('T').name).to.equal('T')
+        const wb2 = new ExcelJS.Workbook()
+        await wb2.xlsx.load(zipSync(Object.fromEntries(renamed)))
+        const ws2 = wb2.getWorksheet('s')
+        expect(ws2.getCell('B5').note).to.equal('note')
+        expect(ws2.getTable('T').name).to.equal('T')
+      })
     })
 
     it('notes before the background and tables, as Excel wants them', async () => {
@@ -451,6 +454,11 @@ describe('Workbook', () => {
           "'a,!'!$A$1:$B$2,'a,!'!$D$1",
           "'a,!'!$1:$2",
         ])
+
+        // also if it is there on both sides
+        pageSetup.printArea = "'a,!'!A1:'a,!'!B2"
+        pageSetup.printTitlesRow = "'a,!'!1:'a,!'!2"
+        expect(await save(wb)).to.deep.equal(["'a,!'!$A$1:$B$2", "'a,!'!$1:$2"])
       })
 
       it('writes no name without an area', async () => {

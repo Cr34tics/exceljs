@@ -27,4 +27,12 @@ describe('SharedStringsXform', () => {
     const model = await new SharedStringsXform().parseStream([xml])
     expect(model.values).to.deep.equal(['a'])
   })
+
+  it('names another root element', async () => {
+    const error = await new SharedStringsXform()
+      .parseStream(['<x:sst><x:si><x:t>a</x:t></x:si></x:sst>'])
+      .catch((e) => e)
+    expect(error).to.be.an('error')
+    expect(error.message).to.contain('x:sst')
+  })
 })
