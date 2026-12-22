@@ -79,4 +79,39 @@ describe('Security advisories', () => {
       ).to.deep.equal(['Sheet'])
     })
   })
+
+  it('GHSA-cqmf-h7c5-g7xx: huge image anchor', async () => {
+    const workbook = createWorkbook()
+    workbook
+      .getWorksheet('Sheet')
+      .addImage(
+        workbook.addImage({ buffer: Buffer.from('image'), extension: 'png' }),
+        'B2:C3',
+      )
+    const huge = 1048576
+    const crafted = patch(
+      patch(
+        await workbook.xlsx.writeBuffer(),
+        'xl/drawings/drawing1.xml',
+        /<xdr:col>1</,
+        `<xdr:col>${huge}<`,
+      ),
+      'xl/drawings/drawing1.xml',
+      /<xdr:row>1</,
+      `<xdr:row>${huge}<`,
+    )
+
+    const check = (worksheet) => {
+      const { tl } = worksheet.getImages()[0].range
+      expect(tl.col).to.equal(huge)
+      expect(tl.row).to.equal(huge)
+      // only those of A1: reading the position made no others
+      expect(worksheet.columns.length).to.equal(1)
+      expect(worksheet.rowCount).to.equal(1)
+    }
+    const workbook2 = await load(crafted)
+    check(workbook2.getWorksheet('Sheet'))
+    const workbook3 = await load(await workbook2.xlsx.writeBuffer())
+    check(workbook3.getWorksheet('Sheet'))
+  })
 })

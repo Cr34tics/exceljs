@@ -1,6 +1,7 @@
 const { createSheetMock } = require('../../utils/index')
 
 const Anchor = verquire('doc/anchor')
+const Excel = verquire('exceljs')
 
 describe('Anchor', () => {
   describe('colWidth', () => {
@@ -39,6 +40,24 @@ describe('Anchor', () => {
       const anchor = new Anchor(worksheet)
       expect(anchor.rowHeight).to.equal(worksheet.getRow(1).height * 10000)
     })
+  })
+  // GHSA-cqmf-h7c5-g7xx: an index from a file can be huge
+  it('should create the column and row it is at, but none beyond the last of Excel', () => {
+    const read = (nativeCol, nativeRow) => {
+      const worksheet = new Excel.Workbook().addWorksheet('S')
+      const { col, row } = new Anchor(worksheet, {
+        nativeCol,
+        nativeColOff: 320000,
+        nativeRow,
+        nativeRowOff: 90000,
+      })
+      const { columns, rowCount } = worksheet
+      return [col, row, columns && columns.length, rowCount]
+    }
+    expect(read(16383, 1048575)).to.deep.equal([
+      16383.5, 1048575.5, 16384, 1048576,
+    ])
+    expect(read(16384, 1048576)).to.deep.equal([16384.5, 1048576.5, null, 0])
   })
   describe('resize worksheet`s cells', () => {
     const context = this
