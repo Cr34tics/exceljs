@@ -188,4 +188,34 @@ describe('WorksheetXform', () => {
     expect(iDataValidations).not.to.equal(-1)
     expect(iConditionalFormatting).to.be.lessThan(iDataValidations)
   })
+
+  it('reads a VML drawing only once for all its relationships', () => {
+    const type =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const notes = [{ texts: [] }, { texts: [] }]
+    const comments = notes.map((note) => ({ note }))
+    let reads = 0
+    new WorksheetXform().reconcile(
+      {
+        conditionalFormattings: [],
+        relationships: [
+          { Id: 'rId1', Type: `${type}/comments`, Target: 'c' },
+          { Id: 'rId2', Type: `${type}/vmlDrawing`, Target: 'v' },
+          { Id: 'rId3', Type: `${type}/vmlDrawing`, Target: 'v' },
+        ],
+      },
+      {
+        comments: { c: { comments } },
+        vmlDrawings: {
+          get v() {
+            reads++
+            return { comments: [{ editAs: 'absolute' }] }
+          },
+        },
+      },
+    )
+    expect(reads).to.equal(1)
+    expect(comments[0].note).to.deep.equal({ texts: [], editAs: 'absolute' })
+    expect(comments[1].note).to.equal(notes[1])
+  })
 })
