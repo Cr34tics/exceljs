@@ -338,6 +338,17 @@ describe('Workbook', () => {
         expect(model.columns[0].style.fill).to.deep.equal(RED)
       })
 
+      it('can have a cell as their style', async () => {
+        const wb = createWorkbook()
+        const redCell = wb.getWorksheet('blort').getCell('B2')
+        getRules(wb)[1].style = redCell
+        getTable(wb).getColumn(0).style = redCell
+
+        const { rules, columns } = await saveAndGetFills(wb)
+        expect(rules).to.deep.equal([RED, RED])
+        expect(columns).to.deep.equal([RED, RED])
+      })
+
       it('give a new rule a priority of its own', async () => {
         const wb = new ExcelJS.Workbook()
         await wb.xlsx.load(await createWorkbook().xlsx.writeBuffer())
