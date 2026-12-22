@@ -228,4 +228,34 @@ describe('Security advisories', () => {
       )
     })
   })
+
+  describe('GHSA-43fg-g866-rg5r: image extension', () => {
+    const { Workbook, stream } = ExcelJS
+    const create = {
+      Workbook: () => new Workbook(),
+      WorkbookWriter: () =>
+        new stream.xlsx.WorkbookWriter({ stream: new StreamBuf() }),
+    }
+    Object.keys(create).forEach((writer) => {
+      const add = (extension) =>
+        create[writer]().addImage({ buffer: Buffer.from('image'), extension })
+
+      it(`${writer} takes those of image files and types`, () => {
+        ;['jpeg', 'GIF', 'svg+xml', 'x-emf', '.png'].forEach((extension) => {
+          expect(add(extension)).to.equal(0)
+        })
+      })
+
+      it(`${writer} refuses what means something in a path or in XML`, () => {
+        ;['png/../../../evil', 'png"/><a b="'].forEach((extension) => {
+          expect(() => add(extension)).to.throw(
+            `Invalid image extension: ${extension}`,
+          )
+        })
+        ;[...'/\\"\'&<>: \t\n\0'].forEach((character) => {
+          expect(() => add(`png${character}`)).to.throw('Invalid image')
+        })
+      })
+    })
+  })
 })

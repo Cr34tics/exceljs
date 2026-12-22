@@ -2294,6 +2294,7 @@ Note: As of this version, adjusting or transforming the image is not supported a
 The Workbook.addImage function supports adding images by filename or by Buffer.
 Note that in both cases, the extension must be specified.
 Valid extension values include 'jpeg', 'png', 'gif'.
+An extension with characters other than letters, digits and `_ . + -` throws an error.
 
 ```javascript
 // add image to workbook by filename
