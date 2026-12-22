@@ -1,12 +1,25 @@
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
+const WorksheetReader = verquire('stream/xlsx/worksheet-reader')
 
 // Every object inherits these names. A lookup of one in a plain object finds a
 // built-in, and a write to the result changes that built-in for the whole
 // process.
 const INHERITED = ['__proto__', 'constructor', 'toString']
 const BUILT_INS = [Object.prototype, Object, Object.prototype.toString]
+
+const DATA_BAR = {
+  type: 'dataBar',
+  gradient: false,
+  cfvo: [{ type: 'min' }, { type: 'max' }],
+  color: { argb: 'FF00FF00' },
+}
+const TRIANGLES = {
+  type: 'iconSet',
+  iconSet: '3Triangles',
+  cfvo: [0, 33, 67].map((value) => ({ type: 'percent', value })),
+}
 
 describe('names that every object inherits', () => {
   let originalKeys
@@ -53,6 +66,12 @@ describe('names that every object inherits', () => {
     return wb
   }
 
+  function workbookWithFormat(...rules) {
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').addConditionalFormatting({ ref: 'A1:A3', rules })
+    return wb
+  }
+
   INHERITED.forEach((name) => {
     it(`keeps the defined name of a cell in the sheet ${name}`, async () => {
       const wb = new ExcelJS.Workbook()
@@ -64,21 +83,9 @@ describe('names that every object inherits', () => {
     })
 
     it(`loads a conditional format with the id and range ${name}`, async () => {
-      const wb = new ExcelJS.Workbook()
-      wb.addWorksheet('sheet').addConditionalFormatting({
-        ref: 'A1:A3',
-        rules: [
-          {
-            type: 'dataBar',
-            gradient: false,
-            cfvo: [{ type: 'min' }, { type: 'max' }],
-            color: { argb: 'FF00FF00' },
-          },
-        ],
-      })
       const wb2 = await load(
         await saveEdited(
-          wb,
+          workbookWithFormat(DATA_BAR),
           'xl/worksheets/sheet1.xml',
           /(<x14:cfRule [^>]*id=")[^"]*(.*<xm:sqref>)[^<]*/,
           `$1${name}$2${name}`,
@@ -126,9 +133,34 @@ describe('names that every object inherits', () => {
     it(`does not take ${name} for a column to splice`, () => {
       const ws = new ExcelJS.Workbook().addWorksheet('sheet')
       ws.columns = [{ key: 'a' }]
-      ws.spliceColumns(name, 1)
+      let error
+      try {
+        ws.spliceColumns(name, 1)
+      } catch (e) {
+        error = e
+      }
 
       expect(takeAddedKeys()).to.deep.equal([])
+      expect(error.message).to.contain('Out of bounds')
+    })
+
+    it(`finds no column or table ${name}`, () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+      const sheets = [
+        ws,
+        writer.addWorksheet('sheet'),
+        new WorksheetReader({ id: 1 }),
+      ]
+      sheets.forEach((sheet) => {
+        expect(() => sheet.getColumn(name)).to.throw('Out of bounds')
+        expect(sheet.getColumnKey(name)).to.be.undefined()
+      })
+      expect(() => ws.getRow(1).getCell(name)).to.throw('Out of bounds')
+      expect(ws.getTable(name)).to.be.undefined()
+
+      const table = workbookWithTable().getWorksheet('sheet').getTable('table')
+      expect(table.getColumn(name).column).to.be.undefined()
     })
 
     it(`does not take ${name} for the master of a shared formula`, async () => {
@@ -153,6 +185,33 @@ describe('names that every object inherits', () => {
       expect(takeAddedKeys()).to.deep.equal([])
       expect(error.message).to.contain('Shared Formula master must exist')
     })
+  })
+
+  // A file has a data bar in two places, and these icons only in the second one.
+  it('puts the two parts of a conditional format together', async () => {
+    const wb = workbookWithFormat(DATA_BAR, TRIANGLES)
+    const wb2 = await load(await wb.xlsx.writeBuffer())
+    const formats = wb2.getWorksheet('sheet').conditionalFormattings
+
+    expect(formats).to.have.length(1)
+    const [{ rules }] = formats
+    expect(rules.map(({ type }) => type)).to.deep.equal(['dataBar', 'iconSet'])
+    expect(rules[0].gradient).to.equal(false)
+  })
+
+  it('keeps the style of a table column', async () => {
+    const wb = await load(await workbookWithTable().xlsx.writeBuffer())
+    const column = wb.getWorksheet('sheet').getTable('table').getColumn(0)
+
+    expect(column.style.font).to.deep.equal({ bold: true })
+  })
+
+  // The row has no such value, but it inherits Object.prototype under that key.
+  it('leaves the cell empty in a column with the key __proto__', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.columns = [{ key: '__proto__' }]
+
+    expect(ws.addRow({}).getCell(1).value).to.be.null()
   })
 
   it('does not merge __proto__ from a note', () => {
