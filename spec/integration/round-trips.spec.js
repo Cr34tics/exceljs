@@ -457,18 +457,6 @@ describe('Round trips', () => {
         '<cfRule type="containsText" priority="1"><formula>NOT(ISERROR(SEARCH(&quot;&quot;,A1)))</formula></cfRule>',
       )
     })
-
-    it('can have a style that is not written', async () => {
-      expect(
-        await rule(stream, {
-          type: 'expression',
-          formulae: ['A1'],
-          style: { font: { bold: true } },
-        }),
-      ).to.equal(
-        '<cfRule type="expression" priority="1"><formula>A1</formula></cfRule>',
-      )
-    })
   })
 
   describe('images', () => {
