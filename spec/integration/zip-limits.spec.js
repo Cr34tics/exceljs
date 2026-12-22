@@ -1,12 +1,17 @@
 const { execFileSync } = require('child_process')
+const { EventEmitter, once } = require('events')
 const fs = require('fs')
 const http = require('http')
+const { createRequire } = require('module')
 const net = require('net')
 const os = require('os')
 const path = require('path')
 const { Duplex, PassThrough, Readable, Stream } = require('stream')
 const { strToU8, unzipSync, zipSync } = require('fflate')
 const readableStream = require('stream-browserify')
+
+// archiver's own dependency. Its streams are those of the streamx package.
+const tar = createRequire(require.resolve('archiver'))('tar-stream')
 const {
   rezip,
   incompressible,
@@ -224,6 +229,15 @@ function chunksOf(buffer) {
     chunks.push(buffer.subarray(i, i + 4096))
   }
   return chunks
+}
+
+// Extracts a tar archive of `files`, which comes in chunks of 4096 bytes
+async function extractTar(files) {
+  const pack = tar.pack()
+  for (const file of files) pack.entry({ name: 'book.xlsx' }, file)
+  pack.finalize()
+  const archive = Buffer.concat(await Readable.from(pack).toArray())
+  return Readable.from(chunksOf(archive)).pipe(tar.extract())
 }
 
 // Streams a 2000-row workbook of numbers, laid out to stream and edited by
@@ -2375,6 +2389,73 @@ describe('zip decompression limits', function () {
       await Promise.all(reads)
     })
 
+    it('reads one archive after another from a legacy stream', async () => {
+      const input = new Stream()
+      const listeners = () =>
+        input.eventNames().map((name) => [name, input.listenerCount(name)])
+      const readNext = () => {
+        setImmediate(() => input.emit('data', small))
+        return streamRead(input)
+      }
+      expect(await readNext()).to.equal(1)
+      const before = listeners()
+      expect(await readNext()).to.equal(1)
+      // they would pile up
+      expect(listeners()).to.deep.equal(before)
+    })
+
+    it('reads an input with a pipe() of its own', async () => {
+      const ownPipe = (endsEarly, state) => {
+        // `state`: what it has in common with a newer stream, if anything
+        const input = Object.assign(new EventEmitter(), {
+          _readableState: state,
+        })
+        let ended = false
+        const end = () => {
+          ended = true
+          input.destroyed = true
+          input.emit('end')
+          input.emit('close')
+        }
+        // such as highland's streams, which it would upset
+        input.resume = () => input.emit('error', new Error('was resumed'))
+        input.pipe = async (destination) => {
+          for await (const chunk of chunksOf(large)) {
+            if (!destination.write(chunk)) {
+              // its source may be over before it has handed on the rest
+              if (endsEarly && !ended) end()
+              await once(destination, 'drain')
+            }
+          }
+          destination.end()
+          if (!ended) end()
+        }
+        return input
+      }
+      const inputs = [
+        ownPipe(false),
+        ownPipe(true),
+        ownPipe(true, { ended: true }),
+      ]
+      const reads = inputs.map((input) =>
+        withinTime(streamRead(input), 'the read'),
+      )
+      expect(await Promise.all(reads)).to.deep.equal([5000, 5000, 5000])
+    })
+
+    it("fails with the error an input's own pipe() hands on", async () => {
+      // as a request of the superagent package does
+      const failure = new Error('incorrect data check')
+      const input = Object.assign(new EventEmitter(), {
+        pipe(destination) {
+          destination.write(large.subarray(0, 5000))
+          setImmediate(() => destination.emit('error', failure))
+        },
+      })
+      const error = await rejectionOf(withinTime(streamRead(input), 'the read'))
+      expect(error).to.equal(failure)
+    })
+
     it('reads a legacy stream input without pause() and resume()', async () => {
       const input = new Stream()
       setImmediate(() => input.emit('data', small))
@@ -2709,20 +2790,8 @@ describe('zip decompression limits', function () {
       await promiseImmediate()
     })
 
-    it("survives an input without unpipe() that fails with the reader's parser", async () => {
-      // as streamx's streams do, e.g. the entries tar-stream hands out
+    it('survives an input without unpipe() that fails after the read, with nobody listening', async () => {
       const input = legacyInput(chunksOf(streamedLayout(large)))
-      input.readable = true
-      const failed = new Promise((resolve) => {
-        const pipe = input.pipe.bind(input)
-        input.pipe = (destination) => {
-          destination.on('close', () => {
-            resolve()
-            input.emit('error', new Error('Writable stream closed'))
-          })
-          return pipe(destination)
-        }
-      })
       let sheets = 0
       for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
         input,
@@ -2731,9 +2800,99 @@ describe('zip decompression limits', function () {
         break
       }
       expect(sheets).to.equal(1)
-      // uncaught, the error would fail the spec
-      await withinTime(failed, 'the input')
-      await promiseImmediate()
+      // it runs on. With nobody listening, this would throw
+      input.emit('error', new Error('late'))
+    })
+
+    it('reads the workbooks in a tar archive, going on after those it stops reading', async () => {
+      const reads = [
+        streamRead,
+        async (entry) => {
+          for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+            entry,
+          )) {
+            return worksheet && 'stopped early'
+          }
+          return undefined
+        },
+        async (entry) => {
+          const options = { maxUncompressedSize: 64 * 1024 }
+          return (await rejectionOf(streamRead(entry, options))).code
+        },
+        streamRead,
+      ]
+      // more than is buffered on its way to the parser
+      const file = rezip(streamedLayout(large), (files) => ({
+        ...files,
+        'xl/media/after.bin': [incompressible(MB), { level: 0 }],
+      }))
+      const extract = await extractTar(reads.map(() => file))
+      const results = []
+      const extracting = (async () => {
+        // it waits for each entry to end, and fails with one that does
+        for await (const entry of extract) {
+          results.push(await reads[results.length](entry))
+        }
+      })()
+      await withinTime(extracting, 'the extraction', 5000)
+      expect(results).to.deep.equal([5000, 'stopped early', LIMIT_CODE, 5000])
+    })
+
+    it('leaves an input of the streamx package open, and survives it failing later', async () => {
+      const stopAtOnce = async (input) => {
+        for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+          input,
+        )) {
+          return worksheet && 1
+        }
+        return undefined
+      }
+      const reads = [streamRead, stopAtOnce].map(async (read) => {
+        const input = tar.pack() // one that takes what is pushed into it
+        const closed = new Promise((resolve) => input.on('close', resolve))
+        input.push(streamedLayout(small))
+        expect(await read(input)).to.equal(1)
+        await promiseImmediate()
+        expect(input.destroyed).to.equal(false)
+        // uncaught, this would fail the spec
+        input.destroy(new Error('late'))
+        await withinTime(closed, 'the input')
+        await promiseImmediate()
+      })
+      await Promise.all(reads)
+    })
+
+    it('rejects an input of the streamx package that closes before its end', async () => {
+      const input = tar.pack()
+      input.push(large.subarray(0, large.length - 100))
+      const reading = streamRead(input)
+      setTimeout(() => input.destroy(), 50)
+      const error = await rejectionOf(withinTime(reading, 'the read'))
+      expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+      expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
+    })
+
+    it('fails with the entry it reads if a tar archive is cut off', async () => {
+      const extract = await extractTar([large])
+      const [, entry] = await once(extract, 'entry')
+      const reading = streamRead(entry)
+      const failed = new Promise((resolve) => extract.on('error', resolve))
+      const cutOff = new Error('cut off')
+      extract.destroy(cutOff)
+      const error = await rejectionOf(withinTime(reading, 'the read'))
+      expect(error).to.equal(cutOff)
+      expect(await failed).to.equal(cutOff)
+    })
+
+    it('rejects a legacy stream input that closes before its end', async () => {
+      const input = new Stream()
+      setImmediate(() => {
+        input.emit('data', large.subarray(0, large.length - 100))
+        input.emit('close')
+      })
+      const error = await rejectionOf(withinTime(streamRead(input), 'the read'))
+      expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+      expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
     })
 
     it('lets go of an input that cannot be piped', async () => {
@@ -2855,8 +3014,8 @@ describe('zip decompression limits', function () {
     })
 
     it('reads an input that fails or closes once all its data has arrived', async () => {
-      const readFailing = (data, error) => {
-        const input = new Readable({ read() {} })
+      const readFailing = (data, error, emitClose = true) => {
+        const input = new Readable({ read() {}, emitClose })
         for (let i = 0; i < data.length; i += 1000) {
           input.push(data.subarray(i, i + 1000))
         }
@@ -2869,11 +3028,29 @@ describe('zip decompression limits', function () {
       const left = new Error('the client left')
       expect(await readFailing(large, left)).to.equal(5000)
       expect(await readFailing(large)).to.equal(5000)
+      // one that doesn't tell
+      expect(await readFailing(large, undefined, false)).to.equal(5000)
       // an archive that is cut off all the same fails with the input's error
       const cut = large.subarray(0, large.length - 100)
       expect(await rejectionOf(readFailing(cut, left))).to.equal(left)
       const closed = await rejectionOf(readFailing(cut))
       expect(closed.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
+    })
+
+    it("fails with an input's own error if that comes after it was destroyed", async () => {
+      // a tick later, as with readable-stream 2 and 3
+      const input = new readableStream.Readable({ read() {} })
+      const failure = new Error('failed')
+      const { pipe } = input
+      input.pipe = (parser) => {
+        const { write } = parser
+        // just as the parser is ready for more
+        parser.write = (chunk) => write(chunk, () => input.destroy(failure))
+        return pipe.call(input, parser)
+      }
+      input.push(large.subarray(0, 5000))
+      const error = await rejectionOf(withinTime(streamRead(input), 'the read'))
+      expect(error).to.equal(failure)
     })
 
     it("reads an HTTP upload whose client doesn't wait for the answer", async () => {
