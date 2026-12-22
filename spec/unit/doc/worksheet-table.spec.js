@@ -294,6 +294,71 @@ describe('Worksheet', () => {
       expect(ws.getCell('E3').value).to.equal(3)
     })
 
+    it('leaves nothing of its old rows and header behind', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const columns = [{ name: 'x' }, { name: 'y' }]
+      const table = ws.addTable({
+        name: 'T',
+        ref: 'A1',
+        columns,
+        rows: [[1, 2], [3], [4, 5]],
+      })
+      const cells = () =>
+        [1, 2, 3, 4].map((row) =>
+          [1, 2].map((col) => ws.getCell(row, col).value),
+        )
+      table.removeRows(0)
+      table.commit()
+      expect(cells()).to.deep.equal([
+        ['x', 'y'],
+        [3, null],
+        [4, 5],
+        [null, null],
+      ])
+
+      const empty = ws.addTable({
+        name: 'T',
+        ref: 'A1',
+        totalsRow: true,
+        columns,
+        rows: [],
+      })
+      ws.getCell('A2').value = null
+      ws.getCell('A3').value = 'Total'
+      ;[false, true].forEach((headerRow) => {
+        empty.headerRow = headerRow
+        empty.commit()
+        expect(ws.getColumn(1).values).to.deep.equal(
+          headerRow ? [, 'x', , 'Total'] : [, , 'Total'],
+        )
+      })
+      const other = ws.workbook.addWorksheet('other')
+      empty.load(other)
+      expect(other.getColumn(1).values).to.deep.equal([, 'x', , 'Total'])
+    })
+
+    it('has a new name when it is added, and columns with different names', () => {
+      const wb = new Excel.Workbook()
+      const add = (sheet, name, columns = ['x']) =>
+        (wb.getWorksheet(sheet) || wb.addWorksheet(sheet)).addTable({
+          name,
+          ref: 'A1',
+          columns: columns.map((column) => ({ name: column })),
+          rows: [],
+        })
+      add('a', 'T')
+      expect(() => add('b', 'T')).to.throw('Table name already exists: T')
+      expect(() => add('a', 't')).to.throw('Table name already exists: t')
+      expect(wb.getWorksheet('b').getTables()).to.deep.equal([])
+      expect(wb.getWorksheet('b').actualRowCount).to.equal(0)
+      // it takes the place of the one on its own sheet
+      expect(add('a', 'T')).to.equal(wb.getWorksheet('a').getTable('T'))
+
+      expect(() => add('b', 'U', ['x', 'X'])).to.throw(
+        'Table U has two columns with the name X',
+      )
+    })
+
     it('has one empty row if it has no rows', () => {
       const ws = new Excel.Workbook().addWorksheet('blort')
       const add = (options) =>
@@ -365,8 +430,8 @@ describe('Worksheet', () => {
         count: 103,
         max: 104,
         min: 105,
-        stdDev: 106,
-        var: 107,
+        stdDev: 107,
+        var: 110,
         sum: 109,
       }
       Object.entries(functions).forEach(([totalsRowFunction, number]) => {
