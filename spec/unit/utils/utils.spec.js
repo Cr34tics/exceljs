@@ -25,12 +25,19 @@ describe('utils', () => {
     })
   })
   describe('isDateFmt', () => {
-    ;['yyyy-mm-dd', '"["yyyy'].forEach((fmt) => {
+    ;['yyyy-mm-dd', '"["yyyy', '_-yyyy', '\\_d'].forEach((fmt) => {
       it(`'${fmt}' a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.true()
       })
     })
-    ;['', '[Green]#,##0 ;[Red](#,##0)', '0\\d'].forEach((fmt) => {
+    ;[
+      '',
+      '[Green]#,##0 ;[Red](#,##0)',
+      '0\\d',
+      '_-* #,##0.00\\ _D_M_-',
+      '0*d',
+      '0"days',
+    ].forEach((fmt) => {
       it(`'${fmt}' is not a date`, () => {
         expect(utils.isDateFmt(fmt)).to.be.false()
       })
@@ -42,9 +49,11 @@ describe('utils', () => {
         utils.isDateFmt(fmt)
       }
     })
-    it('takes no format that is longer than Excel allows for a date', () => {
-      expect(utils.isDateFmt(`yyyy"${'x'.repeat(249)}"`)).to.be.true()
-      expect(utils.isDateFmt(`yyyy"${'x'.repeat(250)}"`)).to.be.false()
+    it('reads only as much of a format as Excel allows', () => {
+      const text = `"${'d'.repeat(260)}"`
+      expect(utils.isDateFmt(`yyyy${text}`)).to.be.true()
+      expect(utils.isDateFmt(`0${text}`)).to.be.false()
+      expect(utils.isDateFmt(`${text}yyyy`)).to.be.false()
     })
   })
 

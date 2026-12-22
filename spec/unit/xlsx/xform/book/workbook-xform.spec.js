@@ -40,7 +40,7 @@ describe('WorkbookXform', () => {
       Id: 'rId1',
       get Target() {
         reads++
-        return ' /xl/worksheets/sheet1.xml'
+        return ' ../xl/worksheets/sheet1.xml'
       },
     }
     new WorkbookXform().reconcile({
