@@ -217,8 +217,8 @@ describe('Workbook', () => {
           name: 'table1',
           ref: 'A1',
           columns: [
-            { name: 'a', style: { fill: RED } },
-            { name: 'b', style: { fill: GREEN } },
+            { name: 'a', style: { fill: GREEN } },
+            { name: 'b', style: { fill: RED } },
           ],
           rows: [[1, 2]],
         })
@@ -254,7 +254,7 @@ describe('Workbook', () => {
           await saveAndGetFills(createWorkbook(), { useStyles: false }),
         ).to.deep.equal({
           rules: [RED, GREEN],
-          columns: [RED, GREEN],
+          columns: [GREEN, RED],
           cell: undefined,
         })
       })
@@ -276,7 +276,7 @@ describe('Workbook', () => {
 
           getTable(wb).getColumn(0).style = removed
           const { columns } = await saveAndGetFills(wb)
-          expect(columns).to.deep.equal([undefined, GREEN])
+          expect(columns).to.deep.equal([undefined, RED])
         })
       })
     })

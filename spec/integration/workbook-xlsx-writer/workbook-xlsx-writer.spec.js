@@ -598,6 +598,7 @@ describe('WorkbookWriter', () => {
       const cell = ws.getCell('A1')
       cell.value = 7
       cell.font = font
+      ws.getCell('A2').value = new Date(Date.UTC(2026, 0, 31))
       ws.addConditionalFormatting({
         ref: 'A1',
         rules: [{ font }, { numFmt: '0.0' }, { numFmt: '0.000' }].map(
@@ -620,8 +621,9 @@ describe('WorkbookWriter', () => {
         formatCode: '0.000',
       })
 
-      // only cells need useStyles
+      // cells need useStyles, except for the format of dates
       expect(ws2.getCell('A1').font).to.not.deep.equal(font)
+      expect(ws2.getCell('A2').numFmt).to.equal('mm-dd-yy')
     })
 
     it('with conditional formatting that contains numFmt (#1814)', async () => {
