@@ -34,4 +34,55 @@ const expectations = [
 
 describe('WorkbookXform', () => {
   testXformHelper(expectations)
+
+  // localSheetId counts every sheet, also one that isn't a worksheet
+  it('gives a sheet after a chartsheet its own print area, titles and tab', () => {
+    const first = {}
+    const third = {}
+    const views = [
+      { activeTab: 2, firstSheet: 1 },
+      { activeTab: 0, firstSheet: 3 },
+      {},
+    ]
+    new WorkbookXform().reconcile({
+      views,
+      workbookRels: [
+        { Id: 'rId1', Target: 'worksheets/sheet1.xml' },
+        { Id: 'rId2', Target: 'chartsheets/sheet1.xml' },
+        { Id: 'rId3', Target: 'worksheets/sheet2.xml' },
+      ],
+      sheets: [
+        { id: 1, name: 'First', rId: 'rId1' },
+        { id: 2, name: 'Chart', rId: 'rId2' },
+        { id: 3, name: 'Third', rId: 'rId3' },
+      ],
+      worksheetHash: {
+        'xl/worksheets/sheet1.xml': first,
+        'xl/worksheets/sheet2.xml': third,
+      },
+      definedNames: [
+        {
+          name: '_xlnm.Print_Area',
+          ranges: ['Third!$A$1:$B$2'],
+          localSheetId: 2,
+        },
+        {
+          name: '_xlnm.Print_Titles',
+          ranges: ['Third!$1:$2'],
+          localSheetId: 2,
+        },
+      ],
+      media: [],
+    })
+    expect(third.pageSetup).to.deep.equal({
+      printArea: 'A1:B2',
+      printTitlesRow: '1:2',
+    })
+    expect(first.pageSetup).to.equal(undefined)
+    expect(views).to.deep.equal([
+      { activeTab: 1, firstSheet: 1 },
+      { activeTab: 0, firstSheet: 1 },
+      {},
+    ])
+  })
 })

@@ -111,6 +111,23 @@ describe('parseSax', () => {
     expect(types).to.deep.equal(['opentag', 'text', 'closetag', 'text'])
   })
 
+  it('gives an element named like a member of every object another name', async () => {
+    const names = []
+    for await (const events of parseSax([
+      Buffer.from('<a><toString><constructor/></toString></a>'),
+    ])) {
+      names.push(...events.map(({ value }) => value.name))
+    }
+    expect(names).to.deep.equal([
+      'a',
+      '_toString',
+      '_constructor',
+      '_constructor',
+      '_toString',
+      'a',
+    ])
+  })
+
   it('stops at the first error rather than report every open element', async () => {
     const { SaxesParser } = require('saxes')
     const { makeError } = SaxesParser.prototype

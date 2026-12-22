@@ -7,7 +7,7 @@ const net = require('net')
 const os = require('os')
 const path = require('path')
 const { Duplex, PassThrough, Readable, Stream } = require('stream')
-const { strToU8, unzipSync, zipSync } = require('fflate')
+const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 const readableStream = require('stream-browserify')
 
 // archiver's own dependency. Its streams are those of the streamx package.
@@ -3496,6 +3496,32 @@ describe('zip decompression limits', function () {
         for await (const row of worksheet) rows.push(row.number)
       }
       expect(rows).to.deep.equal([1, 2])
+    })
+
+    it("gives a hyperlinks reader its worksheet's id", async () => {
+      const linked = rezip(await hyperlinkWorkbook(1), (files) => ({
+        ...files,
+        'xl/workbook.xml': strToU8(
+          strFromU8(files['xl/workbook.xml']).replace(
+            'sheetId="1"',
+            'sheetId="7"',
+          ),
+        ),
+      }))
+      const ids = []
+      for await (const {
+        eventType,
+        value,
+      } of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([streamedLayout(linked)]),
+        { hyperlinks: 'emit' },
+      ).parse()) {
+        ids.push([eventType, value.id])
+      }
+      expect(ids).to.have.deep.members([
+        ['hyperlinks', 7],
+        ['worksheet', 7],
+      ])
     })
 
     it("emits a worksheet's linked cells as 'hyperlink' events", async () => {

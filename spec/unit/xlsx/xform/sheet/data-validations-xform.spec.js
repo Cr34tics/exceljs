@@ -4,6 +4,32 @@ const DataValidationsXform = verquire('xlsx/xform/sheet/data-validations-xform')
 
 const expectations = [
   {
+    title: 'messages of several lines',
+    create: () => new DataValidationsXform(),
+    preparedModel: {
+      E1: {
+        type: 'list',
+        showInputMessage: true,
+        promptTitle: '_x0041_',
+        prompt: 'one\ntwo',
+        errorTitle: '\tthree',
+        error: 'four\r\nfive',
+        formulae: ['Ducks'],
+      },
+    },
+    get parsedModel() {
+      return this.preparedModel
+    },
+    xml: `
+      <dataValidations count="1">
+        <dataValidation type="list" showInputMessage="1" promptTitle="_x005F_x0041_" prompt="one&#10;two" errorTitle="&#9;three" error="four_x000D_&#10;five" sqref="E1">
+          <formula1>Ducks</formula1>
+        </dataValidation>
+      </dataValidations>
+    `,
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
     title: 'list type',
     create: () => new DataValidationsXform(),
     preparedModel: {

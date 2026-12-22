@@ -104,6 +104,75 @@ const expectations = [
     parsedModel: 'Hello,\nWorld!',
     tests: ['render', 'renderIn', 'parse'],
   },
+  {
+    title: 'text that looks like an escape',
+    create() {
+      return new SharedStringXform()
+    },
+    preparedModel: 'a_x000D_b _x000d_ _x0041_x0042_ _x41_',
+    xml: '<si><t>a_x005F_x000D_b _x005F_x000d_ _x005F_x0041_x005F_x0042_ _x41_</t></si>',
+    get parsedModel() {
+      return this.preparedModel
+    },
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
+    title: 'carriage return',
+    create() {
+      return new SharedStringXform()
+    },
+    preparedModel: 'one\r\ntwo',
+    xml: '<si><t xml:space="preserve">one_x000D_\ntwo</t></si>',
+    get parsedModel() {
+      return this.preparedModel
+    },
+    tests: ['render', 'renderIn', 'parse'],
+  },
+  {
+    title: 'no content',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si/>',
+    parsedModel: '',
+    tests: ['parse'],
+  },
+  {
+    title: 'only phonetic',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><rPh sb="0" eb="2"><t>ヤクワリ</t></rPh></si>',
+    parsedModel: '',
+    tests: ['parse'],
+  },
+  {
+    title: 'text and rich text',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>text</t><r><t>a</t></r><r><t>b</t></r><t>text</t></si>',
+    parsedModel: { richText: [{ text: 'a' }, { text: 'b' }] },
+    tests: ['parse'],
+  },
+  {
+    title: 'several texts',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>a</t><t>b</t></si>',
+    parsedModel: 'ab',
+    tests: ['parse'],
+  },
+  {
+    title: 'text around an unknown element',
+    create() {
+      return new SharedStringXform()
+    },
+    xml: '<si><t>a<x/>b</t></si>',
+    parsedModel: 'ab',
+    tests: ['parse'],
+  },
 ]
 
 describe('SharedStringXform', () => {
