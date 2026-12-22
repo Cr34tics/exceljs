@@ -1,3 +1,5 @@
+const { Readable } = require('stream')
+
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
@@ -128,6 +130,8 @@ describe('names that every object inherits', () => {
       const column = wb.getWorksheet('sheet').getTable('table').getColumn(0)
 
       expect(column.style).to.be.undefined()
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+      expect(strFromU8(files['xl/tables/table1.xml'])).not.to.contain('dxfId')
     })
 
     it(`does not take ${name} for a column to splice`, () => {
@@ -235,6 +239,23 @@ describe('names that every object inherits', () => {
       expect(ws.getBackgroundImageId()).to.be.undefined()
     })
 
+    it(`does not take ${name} for a reading order`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const alignment = { indent: 1, readingOrder: 'rtl' }
+      wb.addWorksheet('sheet').getCell('A1').alignment = alignment
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/styles.xml',
+          /(<alignment [^>]*readingOrder=")[^"]*/,
+          `$1${name}`,
+        ),
+      )
+
+      const cell = wb2.getWorksheet('sheet').getCell('A1')
+      expect(cell.alignment).to.deep.equal({ indent: 1 })
+    })
+
     it(`does not take ${name} for the state of a view`, async () => {
       const wb = new ExcelJS.Workbook()
       wb.addWorksheet('sheet', { views: [{ state: 'frozen', xSplit: 1 }] })
@@ -297,6 +318,203 @@ describe('names that every object inherits', () => {
     })
   })
 
+  INHERITED.forEach((name) => {
+    it(`keeps a table called ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      // (each object that inherits from a table has a name and a ref too)
+      ;[name, 'name', 'ref'].forEach((tableName, i) => {
+        const columns = [{ name: 'a' }]
+        ws.addTable({
+          name: tableName,
+          ref: `A${i * 3 + 1}`,
+          columns,
+          rows: [],
+        })
+      })
+      const wb2 = await load(await wb.xlsx.writeBuffer())
+
+      ;[ws, wb2.getWorksheet('sheet')].forEach((sheet) => {
+        const names = sheet.getTables().map((table) => table.name)
+        expect(names).to.deep.equal([name, 'name', 'ref'])
+        expect(sheet.getTable(name).name).to.equal(name)
+        const { writable } = Object.getOwnPropertyDescriptor(sheet.tables, name)
+        expect(writable).to.equal(true)
+        sheet.removeTable(name)
+        expect(sheet.getTable(name)).to.be.undefined()
+      })
+    })
+
+    // Column has a font, and a number that can't be set
+    it(`keeps the values of the columns next to ${name}`, () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+      const sheets = [ws, writer.addWorksheet('sheet')]
+      sheets.forEach((sheet) => {
+        sheet.columns = [{ key: name }, { key: 'font' }, { key: 'number' }]
+        const row = sheet.addRow({ font: 'x', number: 5 })
+        expect(row.values).to.deep.equal([, , 'x', 5])
+      })
+
+      const reader = new WorksheetReader({ id: 1 })
+      reader.setColumnKey(name, reader.getColumn(1))
+      reader.setColumnKey('number', reader.getColumn(2))
+      expect(reader.getColumnKey('number').number).to.equal(2)
+    })
+
+    it(`does not take ${name} for the id of an image`, async () => {
+      const save = (add, id) => {
+        const wb = new ExcelJS.Workbook()
+        add(wb.addWorksheet('sheet'), id)
+        return wb.xlsx.writeBuffer().catch((e) => e.message)
+      }
+      const addImage = (ws, id) => ws.addImage(id, 'A1:B2')
+      const addBackground = (ws, id) => ws.addBackgroundImage(id)
+
+      // the same as for any other image that is missing
+      expect(await save(addImage, name)).to.equal(await save(addImage, 99))
+      expect(await save(addBackground, name)).to.equal(
+        await save(addBackground, 99),
+      )
+    })
+
+    it(`loads the other sheets if one has the id ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('a')
+      wb.addWorksheet('b')
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/workbook.xml',
+          /(name="a"[^>]*r:id=")[^"]*/,
+          `$1${name}`,
+        ),
+      )
+
+      expect(wb2.worksheets.map((ws) => ws.name)).to.deep.equal(['b'])
+    })
+
+    it(`does not take ${name} for a relationship of a sheet`, async () => {
+      const loadWith = async (id) => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('sheet').getCell('A1').value = {
+          text: 'x',
+          hyperlink: 'https://example.com',
+        }
+        const buffer = await saveEdited(
+          wb,
+          'xl/worksheets/sheet1.xml',
+          /(<hyperlink [^>]*r:id=")[^"]*/,
+          `$1${id}`,
+        )
+        return load(buffer).catch((e) => e.message)
+      }
+
+      // the same as for any other relationship that is missing
+      expect(await loadWith(name)).to.equal(await loadWith('missing'))
+    })
+
+    it(`does not take ${name} for the link of an image`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const id = wb.addImage({ buffer: Buffer.from('x'), extension: 'png' })
+      wb.addWorksheet('sheet').addImage(id, {
+        tl: { col: 0, row: 0 },
+        ext: { width: 10, height: 10 },
+        hyperlinks: { hyperlink: 'https://example.com', tooltip: 't' },
+      })
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/drawings/drawing1.xml',
+          /(<a:hlinkClick [^>]*r:id=")[^"]*/,
+          `$1${name}`,
+        ),
+      )
+
+      const [{ range }] = wb2.getWorksheet('sheet').getImages()
+      expect(range.hyperlinks).to.deep.equal({ rId: name, tooltip: 't' })
+    })
+
+    it(`loads a drawing called ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const id = wb.addImage({ buffer: Buffer.from('x'), extension: 'png' })
+      wb.addWorksheet('sheet').addImage(id, 'A1:B2')
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+      files[`xl/drawings/${name}.xml`] = files['xl/drawings/drawing1.xml']
+      delete files['xl/drawings/drawing1.xml']
+      // what is left has no relationships
+      delete files['xl/drawings/_rels/drawing1.xml.rels']
+      const rels = 'xl/worksheets/_rels/sheet1.xml.rels'
+      files[rels] = strToU8(strFromU8(files[rels]).replace('drawing1', name))
+      const wb2 = await load(Buffer.from(zipSync(files)))
+
+      expect(wb2.getWorksheet('sheet').getImages()).to.deep.equal([])
+    })
+
+    it(`does not take ${name} for a value of a style`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const cell = wb.addWorksheet('sheet').getCell('A1')
+      cell.alignment = { horizontal: name, vertical: name, wrapText: true }
+      cell.font = { underline: name, bold: true }
+      const wb2 = await load(await wb.xlsx.writeBuffer())
+
+      const { alignment, font } = wb2.getWorksheet('sheet').getCell('A1')
+      expect(alignment).to.deep.equal({ wrapText: true })
+      expect(font).to.deep.equal({ bold: true })
+    })
+
+    it(`does not take ${name} for icons of newer versions`, async () => {
+      const wb = workbookWithFormat({ ...TRIANGLES, iconSet: name })
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+
+      const xml = strFromU8(files['xl/worksheets/sheet1.xml'])
+      expect(xml).to.contain(`<iconSet iconSet="${name}">`)
+      expect(xml).not.to.contain('<extLst>')
+    })
+
+    it(`writes the content type of images with the extension ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addImage({ buffer: Buffer.from('x'), extension: name })
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+
+      const xml = strFromU8(files['[Content_Types].xml'])
+      expect(xml.toLowerCase()).to.contain(`extension="${name.toLowerCase()}"`)
+    })
+
+    it(`does not take ${name} for the type of a cell`, () => {
+      const cell = new ExcelJS.Workbook().addWorksheet('sheet').getCell('A1')
+
+      expect(() => {
+        cell.model = { address: 'A1', type: name, value: 1 }
+      }).to.throw(`Could not create Value of type ${name}`)
+    })
+
+    it(`keeps a link of the cell ${name} when streaming`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').getCell('A1').value = {
+        text: 'x',
+        hyperlink: 'https://example.com',
+      }
+      const buffer = await saveEdited(
+        wb,
+        'xl/worksheets/sheet1.xml',
+        /(<hyperlink [^>]*ref=")[^"]*/,
+        `$1${name}`,
+      )
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+        { hyperlinks: 'cache' },
+      )
+      for await (const ws of reader) {
+        for await (const row of ws) {
+          expect(row.number).to.equal(1)
+        }
+        expect(Object.keys(ws.hyperlinks)).to.deep.equal([name])
+        expect(ws.hyperlinks.hasOwnProperty).to.be.undefined()
+      }
+    })
+  })
+
   // A file has a data bar in two places, and these icons only in the second one.
   it('puts the two parts of a conditional format together', async () => {
     const wb = workbookWithFormat(DATA_BAR, TRIANGLES)
@@ -326,6 +544,21 @@ describe('names that every object inherits', () => {
     ws.columns = [{ key: 'name' }]
 
     expect(ws.addRow(new Person()).getCell(1).value).to.equal('x')
+  })
+
+  it('reads each value of a row once', () => {
+    let reads = 0
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.columns = [{ key: 'id' }]
+    const row = {
+      get id() {
+        reads += 1
+        return reads
+      },
+    }
+
+    expect(ws.addRow(row).getCell(1).value).to.equal(1)
+    expect(reads).to.equal(1)
   })
 
   it('does not merge __proto__ from a note', () => {
