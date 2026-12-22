@@ -23,6 +23,13 @@ const expectations = [
     },
     tests: ['render', 'renderIn', 'parse'],
   },
+  {
+    title: 'no format code',
+    create: () => new NumFmtXform(),
+    xml: '<numFmt numFmtId="165"/>',
+    parsedModel: { id: 165, formatCode: '' },
+    tests: ['parse'],
+  },
   ...[
     // the same without a backslash
     ['yyyy\\-mm\\-dd\\ hh\\:mm', 'yyyy-mm-dd hh:mm'],
@@ -31,6 +38,7 @@ const expectations = [
     ['dd\\.mm\\.yyyy', 'dd.mm.yyyy'],
     ['yyyy\\.mm\\.dd', 'yyyy.mm.dd'],
     ['[$-409]dddd\\,\\ mmmm\\ dd\\,\\ yyyy', '[$-409]dddd, mmmm dd, yyyy'],
+    ['[$-411]ge\\.m\\.d', '[$-411]ge.m.d'],
     // a date, a percentage, a fraction, an exponent, a decimal point, a
     // thousands separator and a third decimal place without it
     ['0.0,,\\M', '0.0,,\\M'],
@@ -48,6 +56,7 @@ const expectations = [
     ['0\\\\-', '0\\\\-'],
     ['&quot;\\-&quot;0', '"\\-"0'],
     ['[$\\-411]0', '[$\\-411]0'],
+    ['[$\\-411', '[$\\-411'],
   ].map(([xml, formatCode]) => ({
     title: `backslash in ${xml}`,
     create: () => new NumFmtXform(),
