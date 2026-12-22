@@ -1,3 +1,4 @@
+const { PassThrough } = require('stream')
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
@@ -113,5 +114,24 @@ describe('Security advisories', () => {
     check(workbook2.getWorksheet('Sheet'))
     const workbook3 = await load(await workbook2.xlsx.writeBuffer())
     check(workbook3.getWorksheet('Sheet'))
+  })
+
+  it('GHSA-4h28-922h-3f38: names of built-in members in a CSV', async () => {
+    const names = ['constructor', 'toString', '__proto__', 'hasOwnProperty']
+    const stream = new PassThrough()
+    stream.end(`${names.join(',')}\ntrue,#N/A`)
+
+    const workbook = new ExcelJS.Workbook()
+    await workbook.csv.read(stream, { sheetName: 'Sheet' })
+
+    const worksheet = (
+      await load(await workbook.xlsx.writeBuffer())
+    ).getWorksheet('Sheet')
+    expect(worksheet.getRow(1).values).to.deep.equal([, ...names])
+    expect(worksheet.getRow(2).values).to.deep.equal([
+      ,
+      true,
+      { error: '#N/A' },
+    ])
   })
 })
