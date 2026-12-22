@@ -1,4 +1,6 @@
+const { execFile } = require('child_process')
 const fs = require('fs')
+const { promisify } = require('util')
 const { PassThrough, Readable, Writable } = require('stream')
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
@@ -96,6 +98,22 @@ describe('Round trips', () => {
       expect(await readArea(['S!$ANaN:$CNaN'])).to.be.undefined()
       expect(await readArea(['S!#REF!'])).to.be.undefined()
     })
+  })
+
+  it('writes print areas however they are typed', async () => {
+    const areas = async (printArea) => {
+      const buffer = await write((workbook) => {
+        workbook.addWorksheet('S').pageSetup.printArea = printArea
+      })
+      const [name] = read(buffer, WORKBOOK).match(/(?<=0">)[^<]+/) || []
+      const [worksheet] = (await load(buffer)).worksheets
+      return [name, worksheet.pageSetup.printArea]
+    }
+    expect(await areas('a1:b2 && C3 : D4&&')).to.deep.equal([
+      '&apos;S&apos;!$A$1:$B$2,&apos;S&apos;!$C$3:$D$4',
+      'A1:B2&&C3:D4',
+    ])
+    expect(await areas(' && ')).to.deep.equal([undefined, undefined])
   })
 
   describe('sheets of a file', () => {
@@ -221,6 +239,25 @@ describe('Round trips', () => {
   describe('conditional formats', () => {
     const FORMAT = /<conditionalFormatting.*<\/conditionalFormatting>/
 
+    const file = async (format) =>
+      patch(
+        await write((workbook) => {
+          workbook.addWorksheet('S').addConditionalFormatting({
+            ref: 'A1:A3',
+            rules: [
+              {
+                type: 'expression',
+                formulae: ['TRUE'],
+                style: { font: { bold: true } },
+              },
+            ],
+          })
+        }),
+        SHEET,
+        FORMAT,
+        format,
+      )
+
     ;[
       '<cfRule type="containsText" dxfId="0" priority="1" text="x"><formula>NOT(ISERROR(SEARCH(&quot;x&quot;,A1)))</formula></cfRule>',
       '<cfRule type="notContainsText" dxfId="0" priority="1" operator="notContains" text="x"><formula>ISERROR(SEARCH(&quot;x&quot;,A1))</formula></cfRule>',
@@ -230,29 +267,49 @@ describe('Round trips', () => {
       '<cfRule type="uniqueValues" dxfId="0" priority="1"/>',
       '<cfRule type="aboveAverage" dxfId="0" priority="1" stopIfTrue="1" equalAverage="1" stdDev="2"/>',
       '<cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>A1</formula></cfRule>',
+      '<cfRule type="containsBlanks" dxfId="0" priority="1"><formula>LEN(TRIM(A1))=0</formula></cfRule>',
+      '<cfRule type="expression" priority="1"/>',
+      '<cfRule type="cellIs" priority="1" operator="equal"/>',
     ].forEach((rule) => {
-      it(`keeps ${rule.match(/type="(\w+)"/)[1]}`, async () => {
+      it(`keeps ${rule.match(/type="(\w+)".*?( dxf|\/>)/)[0]}`, async () => {
         const format = `<conditionalFormatting sqref="A1:A3">${rule}</conditionalFormatting>`
-        const buffer = patch(
-          await write((workbook) => {
-            workbook.addWorksheet('S').addConditionalFormatting({
-              ref: 'A1:A3',
-              rules: [
-                {
-                  type: 'expression',
-                  formulae: ['TRUE'],
-                  style: { font: { bold: true } },
-                },
-              ],
-            })
-          }),
-          SHEET,
-          FORMAT,
-          format,
-        )
-        const saved = await (await load(buffer)).xlsx.writeBuffer()
+        const workbook = await load(await file(format))
+        const saved = await workbook.xlsx.writeBuffer()
         expect(read(saved, SHEET).match(FORMAT)[0]).to.equal(format)
       })
+    })
+
+    it('leaves out a rule that has no values', async () => {
+      const rules = ['colorScale', 'dataBar', 'iconSet'].map(
+        (type) => `<cfRule type="${type}" priority="1"/>`,
+      )
+      const workbook = await load(
+        await file(
+          `<conditionalFormatting sqref="A1">${rules.join('')}</conditionalFormatting>`,
+        ),
+      )
+      expect(workbook.worksheets[0].conditionalFormattings).to.have.length(1)
+      const saved = await workbook.xlsx.writeBuffer()
+      expect(read(saved, SHEET)).not.to.contain('onditionalFormatting')
+    })
+
+    it('reads true, and a style that is not in the file', async () => {
+      const buffer = await file(
+        '<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1" stopIfTrue="true"/></conditionalFormatting>',
+      )
+      const rule = async (bytes) =>
+        (await load(bytes)).worksheets[0].conditionalFormattings[0].rules[0]
+      const { stopIfTrue, style } = await rule(buffer)
+      expect([stopIfTrue, style.font]).to.deep.equal([true, { bold: true }])
+
+      const styles = 'xl/styles.xml'
+      const dxfs = /<dxfs.*<\/dxfs>/
+      expect((await rule(patch(buffer, styles, dxfs, ''))).style).to.equal(
+        undefined,
+      )
+      const parts = unzipSync(buffer)
+      delete parts[styles]
+      expect((await rule(zipSync(parts))).style).to.equal(undefined)
     })
   })
 
@@ -476,14 +533,33 @@ describe('Round trips', () => {
       expect(workbook.worksheets).to.deep.equal([worksheet])
     })
 
+    it('settles for the output of the process', async () => {
+      const code = `
+        const { csv } = new (require('./excel.js').Workbook)()
+        csv.workbook.addWorksheet('S').addRow([1])
+        csv.write(process.stdout).then(() => console.error('done'))
+      `
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+        '-e',
+        code,
+      ])
+      expect([stdout, stderr.trim()]).to.deep.equal(['1', 'done'])
+    })
+
     it('takes the headers of the parser', async () => {
-      const values = async (text, headers) => {
+      const values = async (text, headers, options) => {
         const worksheet = await new ExcelJS.Workbook().csv.read(
           Readable.from([text]),
-          { parserOptions: { headers } },
+          { parserOptions: { headers, objectMode: false }, ...options },
         )
         return worksheet.getSheetValues().slice(1)
       }
+      expect(await values('1,2\n')).to.deep.equal([[, 1, 2]])
+      expect(await values('a,,b\n1,2,3\n', true)).to.deep.equal([[, 1, 2, 3]])
+      const map = (value) => value.trim()
+      expect(await values('a,b\n1 \n', true, { map })).to.deep.equal([
+        [, '1', ''],
+      ])
       expect(await values('b,1\nx,2\n', true)).to.deep.equal([[, 'x', 2]])
       expect(await values('x,-,2\n', ['b', undefined, '1'])).to.deep.equal([
         [, 'x', 2],
@@ -502,6 +578,30 @@ describe('Round trips', () => {
       expect(() => workbook.addWorksheet('sheet2')).to.throw('already exists')
       expect(() => workbook.addWorksheet('a/b')).to.throw('cannot include')
       expect(workbook.addWorksheet().name).to.equal('sheet3')
+    })
+
+    it('checks a new name too, and gives it to the names of cells', async () => {
+      const buffer = await stream((workbook) => {
+        const worksheet = workbook.addWorksheet('a')
+        workbook.addWorksheet('b')
+        worksheet.getCell('A1').value = 1
+        worksheet.getCell('A1').name = 'x'
+        expect(() => {
+          worksheet.name = 'B'
+        }).to.throw('already exists')
+        expect(() => {
+          worksheet.name = 'a/b'
+        }).to.throw('cannot include')
+        worksheet.name = 'c d'
+      })
+      const workbook = await load(buffer)
+      expect(workbook.worksheets.map(({ name }) => name)).to.deep.equal([
+        'c d',
+        'b',
+      ])
+      expect(workbook.definedNames.model[0].ranges).to.deep.equal([
+        "'c d'!$A$1",
+      ])
     })
 
     it('finds cells', () => {
