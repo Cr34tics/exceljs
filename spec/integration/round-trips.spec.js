@@ -4,6 +4,7 @@ const ExcelJS = verquire('exceljs')
 
 const WORKBOOK = 'xl/workbook.xml'
 const SHEET = 'xl/worksheets/sheet1.xml'
+const TABLE = 'xl/tables/table1.xml'
 
 const write = async (fill) => {
   const workbook = new ExcelJS.Workbook()
@@ -72,6 +73,43 @@ describe('Round trips', () => {
       expect(await readArea(['OFFSET(S!$A$1,0,0,2,2)'])).to.be.undefined()
       expect(await readArea(['S!$ANaN:$CNaN'])).to.be.undefined()
       expect(await readArea(['S!#REF!'])).to.be.undefined()
+    })
+  })
+
+  describe('tables', () => {
+    const addTable = (workbook, options) =>
+      workbook.addWorksheet('S').addTable({
+        name: 'Sales',
+        ref: 'A1',
+        columns: [{ name: 'x' }, { name: 2024, filterButton: true }],
+        rows: [['a', 1]],
+        ...options,
+      })
+
+    it('keeps the header row of a table that Excel wrote', async () => {
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.readFile(
+        './spec/integration/data/test-issue-1669.xlsx',
+      )
+      expect(workbook.worksheets[0].getTable('Table1').headerRow).to.be.true()
+      expect(read(await workbook.xlsx.writeBuffer(), TABLE)).to.contain(
+        'headerRowCount="1"',
+      )
+    })
+
+    it('has a filter only with a header row', async () => {
+      const filter = async (headerRow) =>
+        read(
+          await write((workbook) => addTable(workbook, { headerRow })),
+          TABLE,
+        ).includes('<autoFilter')
+      expect(await filter(true)).to.be.true()
+      expect(await filter(false)).to.be.false()
+    })
+
+    it('has text in all cells of the header', async () => {
+      const workbook = await load(await write((wb) => addTable(wb)))
+      expect(workbook.worksheets[0].getCell('B1').value).to.equal('2024')
     })
   })
 

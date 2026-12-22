@@ -213,6 +213,42 @@ describe('Worksheet', () => {
       checkTable('A1', ws, newValues)
     })
 
+    it('has its displayName in totals, also after a change', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      const table = ws.addTable({
+        name: 'T',
+        displayName: 'Shown',
+        ref: 'A1',
+        totalsRow: true,
+        columns: [{ name: 'Id' }, { name: 'a', totalsRowFunction: 'sum' }],
+        rows: [['x', 1]],
+      })
+      expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,Shown[a])')
+
+      table.displayName = undefined
+      table.commit()
+      expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,T[a])')
+
+      table.name = 'New'
+      table.commit()
+      expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,New[a])')
+      expect(ws.getTable('New')).to.equal(table)
+      expect(ws.getTables().length).to.equal(1)
+    })
+
+    it('reads and changes the theme', () => {
+      const table = new Excel.Workbook().addWorksheet('blort').addTable({
+        name: 'T',
+        ref: 'A1',
+        style: { theme: 'TableStyleDark3' },
+        columns: [{ name: 'a' }],
+        rows: [],
+      })
+      expect(table.theme).to.equal('TableStyleDark3')
+      table.theme = 'TableStyleLight1'
+      expect(table.model.style.theme).to.equal('TableStyleLight1')
+    })
+
     // GHSA-qjfh-3mh9-356v
     describe('escapes the name of a column in the formula of its total', () => {
       const functions = {
