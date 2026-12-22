@@ -1,7 +1,8 @@
+const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { PassThrough, Readable } = require('stream')
+const { Duplex, PassThrough, Readable, Stream } = require('stream')
 const { strToU8, unzipSync, zipSync } = require('fflate')
 const {
   rezip,
@@ -142,6 +143,84 @@ function pacedInput(buffer) {
     },
   })
   return paced
+}
+
+// Streams three worksheets, each a row of its name and a date: one before the
+// shared strings, one between them and the styles, and one after both. The
+// input holds back all but the start of the last one's entry until that
+// worksheet is handed out. Resolves with the rows, in the order they come.
+async function streamAcrossStrings(options) {
+  const wb = new ExcelJS.Workbook()
+  for (const name of ['one', 'two', 'three']) {
+    wb.addWorksheet(name).addRow([name, new Date(Date.UTC(2021, 0, 1))])
+  }
+  const last = 'xl/worksheets/sheet3.xml'
+  const buffer = rezip(Buffer.from(await wb.xlsx.writeBuffer()), (files) =>
+    reorder(files, {
+      first: [
+        'xl/_rels/workbook.xml.rels',
+        'xl/workbook.xml',
+        'xl/worksheets/sheet1.xml',
+        'xl/sharedStrings.xml',
+        'xl/worksheets/sheet2.xml',
+        'xl/styles.xml',
+        last,
+      ],
+    }),
+  )
+  const start = buffer.indexOf(last) + last.length
+  let release
+  const handedOut = new Promise((resolve) => {
+    release = resolve
+  })
+  const input = Readable.from(
+    (async function* () {
+      yield buffer.subarray(0, start)
+      await handedOut
+      yield buffer.subarray(start)
+    })(),
+  )
+  const rows = []
+  const reading = (async () => {
+    for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+      input,
+      options,
+    )) {
+      if (worksheet.name === 'three') release()
+      for await (const row of worksheet) {
+        rows.push([row.getCell(1).value, row.getCell(2).value])
+      }
+    }
+  })()
+  await withinTime(reading, 'the last worksheet, which should stream,')
+  return rows
+}
+
+// A legacy (pre-streams2) input: it emits the next of `chunks` as soon as it
+// is resumed, and 'end' right after the last
+function legacyInput(chunks) {
+  const input = new Stream()
+  let paused = false
+  let sent = 0
+  input.pause = () => {
+    paused = true
+  }
+  input.resume = () => {
+    paused = false
+    while (!paused && sent < chunks.length) input.emit('data', chunks[sent++])
+    if (sent === chunks.length) input.emit('end')
+  }
+  setImmediate(input.resume)
+  return input
+}
+
+// `buffer` in chunks of 4096 bytes
+function chunksOf(buffer) {
+  const chunks = []
+  for (let i = 0; i < buffer.length; i += 4096) {
+    chunks.push(buffer.subarray(i, i + 4096))
+  }
+  return chunks
 }
 
 // Streams a 2000-row workbook of numbers, laid out to stream and edited by
@@ -358,7 +437,11 @@ async function streamRead(input, options) {
   return rows
 }
 
-describe('zip decompression limits', () => {
+describe('zip decompression limits', function () {
+  // some specs read thousands of rows, which takes a busy machine longer than
+  // the default 2 seconds
+  this.timeout(10000)
+
   let small
   let tooManyEntries
   before(async function () {
@@ -547,7 +630,7 @@ describe('zip decompression limits', () => {
     })
 
     it('counts every entry that shares compressed data', async () => {
-      // Each copy inflates the whole body again, so each one counts
+      // Each copy is read in full, so each one counts
       const overlapping = withOverlappingEntries(
         withBomb(small, 8 * MB),
         'xl/media/bomb.bin',
@@ -559,6 +642,39 @@ describe('zip decompression limits', () => {
         }),
         /maxUncompressedSize/,
       )
+    })
+
+    it('loads a workbook whose records share an entry, inflating it once', async () => {
+      // two equal sheets, of which the archive holds one
+      const book = new ExcelJS.Workbook()
+      for (const name of ['one', 'two']) book.addWorksheet(name).addRow([42])
+      const zip = rezip(Buffer.from(await book.xlsx.writeBuffer()), (files) => {
+        delete files['xl/worksheets/sheet2.xml']
+        return files
+      })
+      const shared = withOverlappingEntries(zip, 'xl/worksheets/sheet1.xml', 1)
+      shared.write('sheet2', shared.lastIndexOf('sheet1'))
+      const zlib = require('zlib')
+      const { inflateRawSync } = zlib
+      let inflations = 0
+      zlib.inflateRawSync = (...args) => {
+        inflations++
+        return inflateRawSync(...args)
+      }
+      const wb = new ExcelJS.Workbook()
+      try {
+        await wb.xlsx.load(shared)
+      } finally {
+        zlib.inflateRawSync = inflateRawSync
+      }
+      expect(
+        wb.worksheets.map((ws) => [ws.name, ws.getCell('A1').value]),
+      ).to.deep.equal([
+        ['one', 42],
+        ['two', 42],
+      ])
+      // each entry the archive holds
+      expect(inflations).to.equal(Object.keys(unzipSync(zip)).length)
     })
 
     it('rejects a directory that claims more than maxEntries before walking it', async () => {
@@ -882,22 +998,22 @@ describe('zip decompression limits', () => {
     })
 
     it('reads an archive whose workbook rels hold no element', async () => {
-      for (const rels of ['', '  ', '<?xml version="1.0"?>']) {
-        const buffer = streamedLayout(
-          rezip(small, (files) => ({
-            ...files,
-            'xl/_rels/workbook.xml.rels': strToU8(rels),
-          })),
-        )
-        // eslint-disable-next-line no-await-in-loop
-        expect(await streamRead(Readable.from([buffer]))).to.equal(1)
-        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
-          Readable.from([buffer]),
-        )
-        reader.on('worksheet', (worksheet) => worksheet.on('row', () => {}))
-        // eslint-disable-next-line no-await-in-loop
-        expect(await settle(reader)).to.equal(undefined)
-      }
+      await Promise.all(
+        ['', '  ', '<?xml version="1.0"?>'].map(async (rels) => {
+          const buffer = streamedLayout(
+            rezip(small, (files) => ({
+              ...files,
+              'xl/_rels/workbook.xml.rels': strToU8(rels),
+            })),
+          )
+          expect(await streamRead(Readable.from([buffer]))).to.equal(1)
+          const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+            Readable.from([buffer]),
+          )
+          reader.on('worksheet', (worksheet) => worksheet.on('row', () => {}))
+          expect(await settle(reader)).to.equal(undefined)
+        }),
+      )
     })
 
     it('charges the parts it skips their compressed size', async function () {
@@ -1243,7 +1359,8 @@ describe('zip decompression limits', () => {
         expect(parsedAhead).to.be.below(2500)
       })
 
-      it('lets an input that feeds another stream flow on after an early stop', async () => {
+      it('lets an input that feeds another stream flow on after an early stop', async function () {
+        this.timeout(10000)
         const input = fs.createReadStream(filename)
         const other = new PassThrough()
         let received = 0
@@ -1351,6 +1468,57 @@ describe('zip decompression limits', () => {
       expect(names).to.deep.equal(['sheet'])
     })
 
+    it('takes the options a call inherits beside a limit of its own', async () => {
+      // its sharedStrings can be read off an instance only, not off a copy
+      class Settings {
+        #sharedStrings = 'emit'
+
+        get worksheets() {
+          return 'emit'
+        }
+
+        get sharedStrings() {
+          return this.#sharedStrings
+        }
+      }
+      const inherited = { worksheets: 'emit', sharedStrings: 'emit' }
+      await Promise.all(
+        [Object.create(inherited), new Settings()].map(async (options) => {
+          options.maxEntries = 50
+          const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+            Readable.from([small]),
+          )
+          const events = []
+          for await (const { eventType } of reader.parse(undefined, options)) {
+            events.push(eventType)
+          }
+          // the reader's own options would cache the shared strings
+          expect(events).to.deep.equal(['shared-strings', 'worksheet'])
+          // kept for later calls, without the limit
+          expect(reader.options).to.deep.equal(inherited)
+        }),
+      )
+    })
+
+    it('keeps the options of a call on reader.options, all but its limits', async () => {
+      const optionsAfter = async (options) => {
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([small]),
+        )
+        for await (const item of reader.parse(undefined, options)) {
+          expect(item).to.be.ok()
+        }
+        return reader.options
+      }
+      // one the reader doesn't know is kept too
+      const options = { worksheets: 'emit', logger: {} }
+      // the very object given, without a limit
+      expect(await optionsAfter(options)).to.equal(options)
+      expect(await optionsAfter({ ...options, maxEntries: 50 })).to.deep.equal(
+        options,
+      )
+    })
+
     it('keeps the reader options for a limit given as undefined', async () => {
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
         Readable.from([small]),
@@ -1397,6 +1565,79 @@ describe('zip decompression limits', () => {
         }
       }
       expect(names).to.deep.equal(['one', 'two', 'three'])
+    })
+
+    it('streams a worksheet after the shared strings ahead of one held before them', async () => {
+      const rows = await streamAcrossStrings()
+      expect(rows.map(([name]) => name)).to.deep.equal(['two', 'three', 'one'])
+    })
+
+    it('hands a worksheet held only for the styles out before one after them', async () => {
+      const rows = await streamAcrossStrings({ styles: 'cache' })
+      const date = new Date(Date.UTC(2021, 0, 1))
+      expect(rows).to.deep.equal([
+        ['two', date],
+        ['three', date],
+        ['one', date],
+      ])
+    })
+
+    it('hands worksheets before the shared strings or the workbook rels out last, in every order of the parts', async function () {
+      this.timeout(20000)
+      const wb = new ExcelJS.Workbook()
+      for (const name of ['first', 'second']) {
+        wb.addWorksheet(name).addRow([name])
+      }
+      const files = unzipSync(Buffer.from(await wb.xlsx.writeBuffer()))
+      const [first, second] = [1, 2].map((n) => `xl/worksheets/sheet${n}.xml`)
+      const strings = 'xl/sharedStrings.xml'
+      const rels = 'xl/_rels/workbook.xml.rels'
+      const parts = [first, second, strings, rels, 'xl/workbook.xml']
+      const ordersOf = (names) =>
+        names.length
+          ? names.flatMap((name, i) =>
+              ordersOf(names.toSpliced(i, 1)).map((rest) => [name, ...rest]),
+            )
+          : [[]]
+      // with the styles, and with the archive lacking those the rels list
+      const orders = [
+        ...ordersOf([...parts, 'xl/styles.xml']),
+        ...ordersOf(parts),
+      ]
+      const inOrder = orders.filter(
+        (order) => order.indexOf(first) < order.indexOf(second),
+      )
+      const read = await Promise.all(
+        inOrder.map(async (order) => {
+          const buffer = zipSync(
+            Object.fromEntries(order.map((name) => [name, files[name]])),
+            { level: 0 },
+          )
+          const names = []
+          for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+            Readable.from([buffer]),
+            { styles: 'cache' },
+          )) {
+            names.push(worksheet.name)
+            // eslint-disable-next-line no-unused-vars
+            for await (const row of worksheet) {
+              // read the rows
+            }
+          }
+          return names
+        }),
+      )
+      inOrder.forEach((order, i) => {
+        // as in earlier versions (where they could read the order at all)
+        const comesLast = (name) =>
+          order.indexOf(name) <
+          Math.max(order.indexOf(strings), order.indexOf(rels))
+        expect(read[i], order.join()).to.deep.equal(
+          comesLast(first) && !comesLast(second)
+            ? ['second', 'first']
+            : ['first', 'second'],
+        )
+      })
     })
 
     it("emits hyperlinks of Strict OOXML's relationship type", async () => {
@@ -1664,11 +1905,62 @@ describe('zip decompression limits', () => {
         expect(left._afterRead).to.equal(undefined)
       })
 
-      it('even when the file fails to close', async () => {
+      // Runs `fn`, meanwhile failing the next fs.close() (once it has closed
+      // the file). For that one call only: if nothing handled the error, it
+      // would fail the spec as an uncaught exception, and leave fs.close as it
+      // is for the specs after it.
+      async function withFailingClose(fn) {
         const { close } = fs
-        fs.close = (fd, callback) =>
+        fs.close = (fd, callback) => {
+          fs.close = close
           close(fd, () =>
             callback(Object.assign(new Error('EIO'), { code: 'EIO' })),
+          )
+        }
+        try {
+          await fn()
+          expect(fs.close, 'expected fs.close() to be called').to.equal(close)
+        } finally {
+          fs.close = close
+        }
+      }
+
+      it('even when the file fails to close', async () => {
+        await withFailingClose(async () => {
+          const reader = new ExcelJS.stream.xlsx.WorkbookReader(filename, {})
+          for await (const worksheet of reader) {
+            expect(worksheet).to.be.ok()
+            break
+          }
+          expect(reader.stream.destroyed).to.equal(true)
+        })
+      })
+
+      it('even when it fails to close after a worksheet read() it did not await', async () => {
+        await withFailingClose(async () => {
+          const reader = new ExcelJS.stream.xlsx.WorkbookReader(filename, {})
+          let reading
+          for await (const worksheet of reader) {
+            worksheet.on('row', () => {})
+            reading = worksheet.read()
+            break
+          }
+          await reading
+          if (!reader.stream.closed) {
+            await new Promise((resolve) => {
+              reader.stream.on('close', resolve)
+            })
+          }
+        })
+      })
+
+      it('even when it cannot tell whether it is one', async () => {
+        const { fstat } = fs
+        // as when it is closed before that
+        fs.fstat = (fd, callback) =>
+          process.nextTick(
+            callback,
+            Object.assign(new Error('EBADF'), { code: 'EBADF' }),
           )
         try {
           const reader = new ExcelJS.stream.xlsx.WorkbookReader(filename, {})
@@ -1676,9 +1968,9 @@ describe('zip decompression limits', () => {
             expect(worksheet).to.be.ok()
             break
           }
-          expect(reader.stream.destroyed).to.equal(true)
+          expect(reader.stream.closed).to.equal(true)
         } finally {
-          fs.close = close
+          fs.fstat = fstat
         }
       })
 
@@ -1692,6 +1984,126 @@ describe('zip decompression limits', () => {
           break
         }
         expect(reader.stream.destroyed).to.equal(true)
+      })
+
+      it('before the read settles, also one read to its end by then', async () => {
+        // so small that the reader has the whole file by the time the consumer
+        // gets its worksheet: the stream then emits 'end' before 'close'
+        const file = path.join(dir, 'small.xlsx')
+        fs.writeFileSync(file, streamedLayout(small))
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(file)
+        for await (const worksheet of reader) {
+          expect(worksheet.name).to.equal('sheet')
+          break
+        }
+        expect(reader.stream.closed).to.equal(true)
+      })
+
+      it('without a worksheet the consumer returned mid-read rejecting unhandled', async () => {
+        const countRows = async (worksheet) => {
+          let rows = 0
+          for await (const row of worksheet) if (row) rows++
+          return rows
+        }
+        // it doesn't await the rows, and returning stops the reader: that cuts
+        // them off, but the caller must get to handle the error
+        const firstSheet = async (reader) => {
+          for await (const worksheet of reader) return countRows(worksheet)
+          return undefined
+        }
+        const { close } = fs
+        // closing a file can take a while
+        fs.close = (fd, callback) => setTimeout(() => close(fd, callback), 20)
+        try {
+          const unhandled = await unhandledRejectionsOf(async () => {
+            const error = await rejectionOf(
+              firstSheet(new ExcelJS.stream.xlsx.WorkbookReader(filename)),
+            )
+            expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+            expect(error.message).to.match(/already consumed/)
+          })
+          expect(unhandled).to.have.length(0)
+        } finally {
+          fs.close = close
+        }
+      })
+
+      it('before the read settles, whatever its path names by then', async () => {
+        const cwd = process.cwd()
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader('streamed.xlsx')
+        try {
+          process.chdir(dir)
+          for await (const worksheet of reader) {
+            expect(worksheet).to.be.ok()
+            // where there is no streamed.xlsx
+            process.chdir(cwd)
+            break
+          }
+        } finally {
+          process.chdir(cwd)
+        }
+        expect(reader.stream.closed).to.equal(true)
+      })
+
+      describe('that is a pipe', () => {
+        let archive
+        before(function () {
+          // no mkfifo there
+          if (process.platform === 'win32') this.skip()
+          // without parts the reader skips, so that any pipe can hold it
+          // whole: writing it then never blocks
+          archive = rezip(streamedLayout(small), (files) => {
+            const read = { ...files }
+            delete read['xl/theme/theme1.xml']
+            delete read['xl/styles.xml']
+            return read
+          })
+          expect(archive.length).to.be.below(4096)
+        })
+
+        // Runs `read` on a reader of a pipe that holds the archive, and whose
+        // writer stays open until it settles. Settles as it does, once the
+        // pipe has closed too.
+        async function readPipe(read, options) {
+          const pipe = path.join(dir, 'pipe')
+          execFileSync('mkfifo', [pipe])
+          // open for reading too, so that it doesn't wait for a reader
+          const writer = fs.openSync(pipe, 'r+')
+          const reader = new ExcelJS.stream.xlsx.WorkbookReader(pipe, options)
+          try {
+            fs.writeSync(writer, archive)
+            return await withinTime(read(reader), 'the read of a pipe')
+          } finally {
+            // the read still pending returns, so the reader's stream closes
+            fs.closeSync(writer)
+            fs.unlinkSync(pipe)
+            if (!reader.stream.closed) {
+              await new Promise((resolve) => {
+                reader.stream.on('close', resolve)
+              })
+            }
+          }
+        }
+
+        it('without waiting for its writer', async function () {
+          this.timeout(10000)
+          // a complete read, one the consumer stops, and one that fails
+          expect(await readPipe(settle)).to.equal(undefined)
+          await readPipe(async (reader) => {
+            for await (const worksheet of reader) {
+              expect(worksheet.name).to.equal('sheet')
+              break
+            }
+          })
+          const error = await readPipe(settle, { maxUncompressedSize: 1 })
+          expect(error && error.code).to.equal(LIMIT_CODE)
+        })
+
+        it('even when closing it fails, after the read', async () => {
+          await withFailingClose(async () => {
+            expect(await readPipe(settle)).to.equal(undefined)
+          })
+        })
       })
     })
 
@@ -1796,6 +2208,125 @@ describe('zip decompression limits', () => {
       expect(unhandled).to.have.length(0)
     })
 
+    it('delivers every event to a listener that attaches after a few awaits', async () => {
+      const wb = new ExcelJS.Workbook()
+      for (const name of ['a', 'b']) {
+        const ws = wb.addWorksheet(name)
+        for (let i = 1; i <= 3; i++) {
+          ws.addRow([i, { text: name, hyperlink: 'https://example.com/' }])
+        }
+      }
+      const xlsx = Buffer.from(await wb.xlsx.writeBuffer())
+      // stored, so a part is in memory whole when it is handed out: only the
+      // reader itself can then leave a listener the time to attach
+      const stored = (files) =>
+        Object.fromEntries(
+          Object.entries(files).map(([name, data]) => [
+            name,
+            [data, { level: 0 }],
+          ]),
+        )
+      // the worksheets buffered (as exceljs writes them) and streamed
+      const results = await Promise.all(
+        [stored, (files) => stored(streamedLayoutFiles(files))].map(
+          async (layout) => {
+            const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+              Readable.from([rezip(xlsx, layout)]),
+              { hyperlinks: 'emit' },
+            )
+            const events = []
+            const listen = (type) => async (part) => {
+              // each what awaiting a write() to a stream in memory takes
+              await new Promise((resolve) => process.nextTick(resolve))
+              await new Promise((resolve) => process.nextTick(resolve))
+              for (const event of ['row', 'hyperlink', 'finished']) {
+                part.on(event, () => events.push(`${type} ${event}`))
+              }
+            }
+            reader.on('worksheet', listen('worksheet'))
+            reader.on('hyperlinks', listen('hyperlinks'))
+            expect(await settle(reader)).to.equal(undefined)
+            return events
+          },
+        ),
+      )
+      const count = (events, event) => events.filter((e) => e === event).length
+      for (const events of results) {
+        expect(count(events, 'worksheet row')).to.equal(6)
+        expect(count(events, 'worksheet hyperlink')).to.equal(6)
+        expect(count(events, 'worksheet finished')).to.equal(2)
+        expect(count(events, 'hyperlinks hyperlink')).to.equal(6)
+        expect(count(events, 'hyperlinks finished')).to.equal(2)
+      }
+    })
+
+    it('reads by events while setImmediate is faked', async () => {
+      // in both places, as fake timers (e.g. node:test's) do
+      const timers = require('timers/promises')
+      const real = [global.setImmediate, timers.setImmediate]
+      const never = () => new Promise(() => {})
+      global.setImmediate = never
+      timers.setImmediate = never
+      try {
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([small]),
+        )
+        let rows = 0
+        reader.on('worksheet', (worksheet) => worksheet.on('row', () => rows++))
+        const error = await withinTime(settle(reader), 'the read')
+        expect(error).to.equal(undefined)
+        expect(rows).to.equal(1)
+      } finally {
+        global.setImmediate = real[0]
+        timers.setImmediate = real[1]
+      }
+    })
+
+    it('drops what an input writes while the archive is ending', async () => {
+      // unzipper ends itself some ticks before it says so
+      async function* chunks(last, ticks) {
+        yield small.subarray(0, -last)
+        yield small.subarray(-last)
+        await Array(ticks)
+          .fill()
+          .reduce((settled) => settled.then(() => {}), Promise.resolve())
+        yield Buffer.from('more')
+      }
+      const reads = [1, 17].flatMap((last) =>
+        Array.from({ length: 40 }, (_, ticks) =>
+          streamRead(Readable.from(chunks(last, ticks))),
+        ),
+      )
+      expect(new Set(await Promise.all(reads))).to.deep.equal(new Set([1]))
+    })
+
+    it('reads when the library was first loaded with fake timers installed', async () => {
+      // as by a test that enables them before it loads the code it tests. In a
+      // process of its own: this one has loaded the library already.
+      const script = `
+        require('node:test').mock.timers.enable()
+        const { stream } = require(process.argv[1])('exceljs')
+        ;(async () => {
+          let rows = 0
+          const reader = new stream.xlsx.WorkbookReader(process.argv[2])
+          reader.on('worksheet', (worksheet) => worksheet.on('row', () => rows++))
+          await reader.read()
+          console.log('rows: ' + rows)
+        })()
+      `
+      await withTempDir((dir) => {
+        const filename = path.join(dir, 'small.xlsx')
+        fs.writeFileSync(filename, small)
+        // (a read that hangs leaves the process nothing to wait for: it exits)
+        const output = execFileSync(
+          process.execPath,
+          ['-e', script, require.resolve('../utils/verquire'), filename],
+          { encoding: 'utf8', stdio: 'pipe' },
+        )
+        expect(output).to.equal('rows: 1\n')
+      })
+    })
+
     it('rejects an input stream that was already partly read', async () => {
       const input = Readable.from([small.subarray(0, 100), small.subarray(100)])
       input.read()
@@ -1815,7 +2346,6 @@ describe('zip decompression limits', () => {
     })
 
     it('reads a legacy stream input', async () => {
-      const { Stream } = require('stream')
       const input = new Stream()
       input.readable = true
       setImmediate(() => {
@@ -1823,6 +2353,48 @@ describe('zip decompression limits', () => {
         input.emit('end')
       })
       expect(await streamRead(input)).to.equal(1)
+    })
+
+    it('reads a legacy stream input to its end, whether it sets .readable or not', async function () {
+      this.timeout(10000)
+      // more chunks than unzipper takes before it reports backpressure
+      const chunks = chunksOf(large)
+      expect(chunks.length).to.be.above(16)
+      const reads = [undefined, true].map(async (readable) => {
+        const input = Object.assign(legacyInput(chunks), { readable })
+        let ends = 0
+        input.on('end', () => ends++)
+        const rows = await withinTime(streamRead(input), 'the read', 5000)
+        expect(rows).to.equal(5000)
+        // resumed once too often, it would emit another
+        expect(ends).to.equal(1)
+      })
+      await Promise.all(reads)
+    })
+
+    it('reads a legacy stream input without pause() and resume()', async () => {
+      const input = new Stream()
+      setImmediate(() => input.emit('data', small))
+      expect(await streamRead(input)).to.equal(1)
+    })
+
+    it('lets a legacy stream input end that clears .readable with its last chunk', async () => {
+      const input = new Stream()
+      const ended = new Promise((resolve) => input.on('end', resolve))
+      let paused = false
+      input.readable = true
+      input.pause = () => {
+        paused = true
+      }
+      // told to wait after its last chunk, it ends once it is resumed
+      input.resume = () => input.emit('end')
+      setImmediate(() => {
+        input.readable = false
+        input.emit('data', small)
+        if (!paused) input.emit('end')
+      })
+      expect(await streamRead(input)).to.equal(1)
+      await withinTime(ended, 'the input')
     })
 
     it('keeps the constructor limits when options leave them undefined', async () => {
@@ -2093,6 +2665,144 @@ describe('zip decompression limits', () => {
       expect(await streamRead(Readable.from([padded]))).to.equal(1)
     })
 
+    it('runs an input it was given on to its end past bytes after the archive', async () => {
+      await withTempDir(async (dir) => {
+        const filename = path.join(dir, 'padded.xlsx')
+        // more than one chunk of the file
+        fs.writeFileSync(filename, Buffer.concat([small, Buffer.alloc(70000)]))
+        const input = fs.createReadStream(filename)
+        const closed = new Promise((resolve) => input.on('close', resolve))
+        try {
+          expect(await streamRead(input)).to.equal(1)
+          await withinTime(closed, 'the input')
+          expect(input.readableEnded).to.equal(true)
+        } finally {
+          input.destroy()
+        }
+      })
+    })
+
+    it('runs an input it was given on to an end that comes after the read', async () => {
+      const inputs = [new PassThrough(), new Readable({ read() {} })]
+      const reads = inputs.map(async (input) => {
+        const ended = new Promise((resolve) => input.on('end', resolve))
+        input.push(small)
+        expect(await streamRead(input)).to.equal(1)
+        input.push(null)
+        await withinTime(ended, 'the input')
+      })
+      await Promise.all(reads)
+    })
+
+    it('survives an input that fails after a complete read, with nobody listening', async () => {
+      // the reader lets it run on to its end, which it never gets to
+      const input = new PassThrough()
+      const closed = new Promise((resolve) => input.on('close', resolve))
+      input.write(small)
+      expect(await streamRead(input)).to.equal(1)
+      // uncaught, this would fail the spec
+      input.destroy(new Error('late'))
+      await withinTime(closed, 'the input')
+      await promiseImmediate()
+    })
+
+    it("survives an input without unpipe() that fails with the reader's parser", async () => {
+      // as streamx's streams do, e.g. the entries tar-stream hands out
+      const input = legacyInput(chunksOf(streamedLayout(large)))
+      input.readable = true
+      const failed = new Promise((resolve) => {
+        const pipe = input.pipe.bind(input)
+        input.pipe = (destination) => {
+          destination.on('close', () => {
+            resolve()
+            input.emit('error', new Error('Writable stream closed'))
+          })
+          return pipe(destination)
+        }
+      })
+      let sheets = 0
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        input,
+      )) {
+        if (worksheet) sheets++
+        break
+      }
+      expect(sheets).to.equal(1)
+      // uncaught, the error would fail the spec
+      await withinTime(failed, 'the input')
+      await promiseImmediate()
+    })
+
+    it('lets go of an input that cannot be piped', async () => {
+      const input = Object.assign(new PassThrough(), {
+        pipe() {
+          throw new Error('Can only pipe to one destination')
+        },
+      })
+      const listeners = () =>
+        input.eventNames().map((name) => [name, input.listenerCount(name)])
+      const before = listeners()
+      const error = await rejectionOf(streamRead(input))
+      expect(error && error.message).to.match(/Can only pipe/)
+      expect(listeners()).to.deep.equal(before)
+    })
+
+    it('takes nothing of what waits behind the archive on a duplex stream', async () => {
+      // e.g. on a socket, the next workbook its client has already sent
+      const reads = [small.length, 1000].map(async (size) => {
+        const input = new Duplex({
+          read() {},
+          write: (chunk, encoding, callback) => callback(),
+        })
+        for (let i = 0; i < small.length; i += size) {
+          input.push(small.subarray(i, i + size))
+        }
+        input.push(small)
+        expect(await streamRead(input)).to.equal(1)
+        expect(input.isPaused()).to.equal(true)
+        expect(input.readableLength).to.equal(small.length)
+        const rows = await withinTime(streamRead(input), 'the second read')
+        expect(rows).to.equal(1)
+      })
+      await Promise.all(reads)
+    })
+
+    it('leaves what follows the archive on a duplex stream to its owner', async () => {
+      // such as a socket, on which a client sends one workbook after another
+      const input = new Duplex({
+        read() {},
+        write: (chunk, encoding, callback) => callback(),
+      })
+      input.push(small)
+      expect(await streamRead(input)).to.equal(1)
+      // the next one comes before its owner reads on
+      input.push(small)
+      await promiseImmediate()
+      await promiseImmediate()
+      const rows = await withinTime(streamRead(input), 'the second read')
+      expect(rows).to.equal(1)
+      // but once the reader has taken in bytes after an archive, the rest of
+      // them is no use to its owner: it runs on to its end
+      const ended = new Promise((resolve) => input.on('end', resolve))
+      input.push(Buffer.concat([small, Buffer.alloc(100)]))
+      expect(await streamRead(input)).to.equal(1)
+      await promiseImmediate()
+      input.push(null)
+      await withinTime(ended, 'the input')
+    })
+
+    it('reads a duplex stream that closes once it has sent the archive', async () => {
+      // its writable side, which the reader has no part in, never finishes
+      const input = new Duplex({
+        read() {},
+        write: (chunk, encoding, callback) => callback(),
+      })
+      input.on('end', () => input.destroy())
+      input.push(large)
+      input.push(null)
+      expect(await streamRead(input)).to.equal(5000)
+    })
+
     it('rejects an archive cut off between two entries', async () => {
       // cut right before the worksheet's local header
       const zipped = rezip(small)
@@ -2110,6 +2820,49 @@ describe('zip decompression limits', () => {
       setTimeout(() => input.destroy(), 50)
       const error = await rejectionOf(streamRead(input))
       expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+      expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
+    })
+
+    it('rejects an archive cut off where its input ends and closes at once', async () => {
+      // such an input never emits 'end'
+      const input = new Readable({ read() {} })
+      const reading = streamRead(input)
+      await promiseImmediate()
+      input.push(small.subarray(0, small.length - 30))
+      input.push(null)
+      input.destroy()
+      const error = await rejectionOf(withinTime(reading, 'the read'))
+      expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+      expect(error.message).to.match(/FILE_ENDED/)
+    })
+
+    it('reads an HTTP/2 upload that was answered first', async () => {
+      // its request closes then, with data still to be read
+      const http2 = require('http2')
+      const server = http2.createServer()
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const client = http2.connect(`http://127.0.0.1:${server.address().port}`)
+      const readUpload = (data) => {
+        const reading = new Promise((resolve, reject) => {
+          server.once('request', (request, response) => {
+            response.end()
+            streamRead(request).then(resolve, reject)
+          })
+        })
+        client.request({ ':method': 'POST' }).resume().end(data)
+        return withinTime(reading, 'the read')
+      }
+      try {
+        expect(await readUpload(streamedLayout(large))).to.equal(5000)
+        const error = await rejectionOf(
+          readUpload(small.subarray(0, small.length - 30)),
+        )
+        expect(error, 'expected a rejection').to.be.an.instanceOf(Error)
+        expect(error.message).to.match(/FILE_ENDED/)
+      } finally {
+        client.close()
+        server.close()
+      }
     })
 
     it('emits shared strings before the worksheets that use them', async () => {
@@ -2241,7 +2994,18 @@ describe('zip decompression limits', () => {
       }
       await readNames()
       await readNames(Readable.from([second]))
-      expect(names).to.deep.equal(['first', 'second'])
+      // Without the part that names the sheets, or the rels that say which
+      // worksheet is which, a worksheet has its default name: not one worked
+      // out with the previous archive's
+      const without = (name) =>
+        rezip(second, (files) => {
+          const rest = { ...files }
+          delete rest[name]
+          return rest
+        })
+      await readNames(Readable.from([without('xl/workbook.xml')]))
+      await readNames(Readable.from([without('xl/_rels/workbook.xml.rels')]))
+      expect(names).to.deep.equal(['first', 'second', 'Sheet1', 'Sheet1'])
     })
 
     it('holds the input back while the consumer is behind', async function () {
@@ -2316,6 +3080,52 @@ describe('zip decompression limits', () => {
       }
     })
 
+    it('starts a read() when it is called, though its rows come later', async () => {
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([small]),
+      )
+      const values = []
+      let reading
+      let iterating
+      for await (const worksheet of reader) {
+        worksheet.on('row', (row) => values.push(row.getCell('A').value))
+        reading = worksheet.read()
+        // too late to take the rows instead: it was read
+        iterating = rejectionOf(worksheet[Symbol.asyncIterator]().next())
+        break
+      }
+      // the reader forgets the archive, and its shared strings, for the next
+      await reader.read(Readable.from([small]))
+      await reading
+      expect(values).to.deep.equal(['row 1'])
+      const error = await iterating
+      expect(error && error.message).to.match(/already read/)
+    })
+
+    it('reports a read() of a worksheet already iterated to its error listeners', async () => {
+      const errors = []
+      const unhandled = await unhandledRejectionsOf(async () => {
+        for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([small]),
+        )) {
+          for await (const row of worksheet) {
+            expect(row).to.be.ok()
+            break
+          }
+          // not awaited: a second call shares the failure of the first
+          worksheet.read()
+          worksheet.read()
+          // attached only after an await, as for any other read() that fails
+          await new Promise((resolve) => process.nextTick(resolve))
+          worksheet.once('error', (error) => errors.push(error))
+        }
+        // and the workbook's read doesn't fail with it
+      })
+      expect(errors).to.have.length(1)
+      expect(errors[0].message).to.match(/already read/)
+      expect(unhandled).to.have.length(0)
+    })
+
     it('lets a parse() consumer read hyperlinks after moving on', async () => {
       const linked = await hyperlinkWorkbook(20)
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
@@ -2351,6 +3161,64 @@ describe('zip decompression limits', () => {
       expect(
         await streamRead(Readable.from([buffer]), { hyperlinks: 'cache' }),
       ).to.equal(1)
+    })
+
+    it("keeps only the links' relationship ids with hyperlinks cached", async () => {
+      const linked = await hyperlinkWorkbook(2)
+      const read = async (hyperlinks) => {
+        const values = []
+        let kept
+        for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([linked]),
+          { hyperlinks },
+        )) {
+          for await (const row of worksheet) values.push(row.getCell(1).value)
+          kept = worksheet.hyperlinks
+        }
+        return { values, kept }
+      }
+      // the cells are the same as with them ignored
+      const values = ['link 1', 'link 2']
+      expect(await read('cache')).to.deep.equal({
+        values,
+        kept: {
+          A1: { ref: 'A1', rId: 'rId1' },
+          A2: { ref: 'A2', rId: 'rId2' },
+        },
+      })
+      expect(await read('ignore')).to.deep.equal({ values, kept: undefined })
+    })
+
+    it('yields only rows from a worksheet iterated with hyperlinks emitted', async () => {
+      const linked = await hyperlinkWorkbook(2)
+      const rows = []
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([linked]),
+        { hyperlinks: 'emit' },
+      )) {
+        for await (const row of worksheet) rows.push(row.number)
+      }
+      expect(rows).to.deep.equal([1, 2])
+    })
+
+    it("emits a worksheet's linked cells as 'hyperlink' events", async () => {
+      const linked = await hyperlinkWorkbook(2)
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([linked]),
+        { hyperlinks: 'emit' },
+      )
+      const rows = []
+      const hyperlinks = []
+      reader.on('worksheet', (worksheet) => {
+        worksheet.on('row', (row) => rows.push(row.number))
+        worksheet.on('hyperlink', (hyperlink) => hyperlinks.push(hyperlink))
+      })
+      expect(await settle(reader)).to.equal(undefined)
+      expect(rows).to.deep.equal([1, 2])
+      expect(hyperlinks).to.deep.equal([
+        { ref: 'A1', rId: 'rId1' },
+        { ref: 'A2', rId: 'rId2' },
+      ])
     })
 
     it('lets a consumer stop early while a part is still being read', async () => {
@@ -2514,6 +3382,34 @@ describe('zip decompression limits', () => {
       expect(rows).to.equal(2000)
       // buffered, it would come only once the whole archive was read
       expect(readAtFirstRow).to.be.below(length - MB / 2)
+    })
+
+    it('hands worksheets out last unless shared strings are cached', async () => {
+      const wb = new ExcelJS.Workbook()
+      // only a number, so there are no shared strings to wait for
+      wb.addWorksheet('sheet').getCell('A1').value = 1
+      const buffer = rezip(Buffer.from(await wb.xlsx.writeBuffer()), (files) =>
+        streamedLayoutFiles(files, ['xl/styles.xml']),
+      )
+      const orderOf = async (sharedStrings) => {
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([buffer]),
+          { sharedStrings, entries: 'emit' },
+        )
+        const order = []
+        reader.on('entry', ({ type }) => order.push(type))
+        for await (const worksheet of reader) expect(worksheet).to.be.ok()
+        return order
+      }
+      const last = ['workbook', 'styles', 'worksheet']
+      expect(await orderOf('emit')).to.deep.equal(last)
+      expect(await orderOf('ignore')).to.deep.equal(last)
+      // cached, it comes at its place in the archive
+      expect(await orderOf('cache')).to.deep.equal([
+        'workbook',
+        'worksheet',
+        'styles',
+      ])
     })
 
     it('does not buffer a worksheet it does not emit', async () => {
@@ -2870,6 +3766,69 @@ describe('zip decompression limits', () => {
       expect(copied).to.equal(buffer.length)
     })
 
+    it('lets an input that feeds another stream flow on after a failed read', async function () {
+      this.timeout(10000)
+      const corrupt = streamedLayout(large)
+      // the first entry's data: garbage, which can't be inflated
+      const dataStart = 30 + corrupt.readUInt16LE(26) + corrupt.readUInt16LE(28)
+      corrupt.fill(0xff, dataStart, dataStart + 16)
+      const failures = [
+        [Buffer.from('a,b,c\n'.repeat(50000)), {}, /invalid signature/],
+        [corrupt, {}, /invalid/],
+        [large, { maxUncompressedSize: 64 * 1024 }, /maxUncompressedSize/],
+      ]
+      const inputs = [
+        (buffer) => pacedInput(buffer).input,
+        // writes on as soon as it is told to, and isn't resumed by its pipe()
+        // when that lets go of the reader, as Node 26's is
+        (buffer) =>
+          Object.assign(legacyInput(chunksOf(buffer)), { readable: true }),
+      ]
+      const reads = failures.flatMap(([buffer, options, message]) =>
+        inputs.map(async (inputOf) => {
+          const input = inputOf(buffer)
+          const copy = new PassThrough()
+          let copied = 0
+          copy.on('data', (chunk) => {
+            copied += chunk.length
+          })
+          const ended = new Promise((resolve) => copy.on('end', resolve))
+          input.pipe(copy)
+          const error = await rejectionOf(streamRead(input, options))
+          expect(error && error.message).to.match(message)
+          await withinTime(ended, `the copy (${error.message})`, 5000)
+          expect(copied).to.equal(buffer.length)
+        }),
+      )
+      await Promise.all(reads)
+    })
+
+    it('lets go of an input once it has the whole archive, however far behind the consumer is', async () => {
+      // enough entries queued up behind the worksheet to hold the input back
+      const buffer = streamedLayout(withEntryCount(small, 40))
+      const after = Buffer.alloc(100)
+      const inputs = [
+        [buffer, after],
+        // unzipper never takes in all of the first chunk
+        [Buffer.concat([buffer, after]), after],
+      ]
+      const reads = inputs.map(async (chunks) => {
+        const input = legacyInput(chunks)
+        input.readable = true
+        const ended = new Promise((resolve) => input.on('end', resolve))
+        let rows = 0
+        for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+          input,
+        )) {
+          await withinTime(ended, 'the input')
+          // eslint-disable-next-line no-unused-vars
+          for await (const row of worksheet) rows++
+        }
+        return rows
+      })
+      expect(await Promise.all(reads)).to.deep.equal([1, 1])
+    })
+
     it('reports the hyperlinks parts as entries', async () => {
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
         Readable.from([await hyperlinkWorkbook(2)]),
@@ -3000,6 +3959,46 @@ describe('zip decompression limits', () => {
       expect(parsers).to.have.length(1)
       expect(parsers[0].destroyed).to.equal(true)
       expect(listeners()).to.deep.equal(before)
+    })
+
+    it('leaves an input it was given paused when the consumer stops early', async () => {
+      // the first streams its worksheet; the second holds it until the end of
+      // the archive, so by then the reader has read all of that
+      const reads = [streamedLayout(small), small].map(async (archive) => {
+        const input = new PassThrough()
+        input.write(archive)
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(input)
+        // eslint-disable-next-line no-unused-vars
+        for await (const worksheet of reader) {
+          // long enough for unzipper, which reads ahead, to get to the end
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          break
+        }
+        return input.isPaused()
+      })
+      expect(await Promise.all(reads)).to.deep.equal([true, true])
+    })
+
+    it('stops reading an input that always has more at hand once a limit is hit', async () => {
+      const reads = [{ maxEntries: 1 }, { maxUncompressedSize: 100 }].map(
+        async (limits) => {
+          // read synchronously, so nothing else gets a turn until it is paused
+          let handedOut = 0
+          const input = new Readable({
+            read() {
+              // (an end, so that this fails rather than hangs)
+              this.push(handedOut < 1000 ? small : null)
+              handedOut++
+            },
+          })
+          await expectLimitError(streamRead(input, limits), /exceeds|more than/)
+          await promiseImmediate()
+          expect(input.isPaused()).to.equal(true)
+          // (paused, it still fills its own buffer)
+          expect(handedOut).to.be.below(100)
+        },
+      )
+      await Promise.all(reads)
     })
 
     it('stops reading a caller-supplied stream when the consumer stops early', async function () {

@@ -49,6 +49,25 @@ function limits(options = {}) {
   return new ZipLimits(options, ZipLimits.BUFFERED_DEFAULTS)
 }
 
+// An archive that holds `data` once, with a central directory record for each
+// of `sizes`: they all point at `data`, each claiming that many bytes of it as
+// its deflate data, and none declares any content
+function zipOfRecords(data, sizes) {
+  const zip = zipOfDeflated('0000', data, 0)
+  const cdOffset = zip.readUInt32LE(zip.length - 22 + 16)
+  const records = sizes.map((size, i) => {
+    const record = Buffer.from(zip.subarray(cdOffset, zip.length - 22))
+    record.writeUInt32LE(size, 20)
+    record.write(String(i).padStart(4, '0'), 46)
+    return record
+  })
+  const end = Buffer.from(zip.subarray(zip.length - 22))
+  end.writeUInt16LE(sizes.length, 8)
+  end.writeUInt16LE(sizes.length, 10)
+  end.writeUInt32LE(sizes.length * records[0].length, 12)
+  return Buffer.concat([zip.subarray(0, cdOffset), ...records, end])
+}
+
 const INFLATERS = {
   zlib: unzipLimited.inflateWithZlib,
   fflate: unzipLimited.inflateWithFflate,
@@ -204,6 +223,43 @@ describe('unzipLimited', () => {
           limits({ maxUncompressedSize: 100000 }),
         )
         expect(files['r.bin'].length).to.equal(100000)
+      })
+
+      it('rejects an entry whose deflate data is cut short', () => {
+        // small enough to be inflated in one go, and big enough not to be
+        for (const size of [1000, 200 * 1024]) {
+          const deflated = deflateSync(incompressible(size))
+          const half = deflated.subarray(0, Math.floor(deflated.length / 2))
+          expectInvalidZip(() =>
+            unzip(zipOfDeflated('c.bin', half, size), limits()),
+          )
+        }
+      })
+
+      it('inflates data that several records share only once, but counts it for each', () => {
+        const content = incompressible(10000)
+        const deflated = deflateSync(content)
+        // each claims all of it: together, far more than the archive holds
+        const zip = zipOfRecords(deflated, Array(20).fill(deflated.length))
+        const maxUncompressedSize = 20 * content.length
+        let inflations = 0
+        const files = unzipLimited(
+          zip,
+          limits({ maxUncompressedSize }),
+          (...args) => {
+            inflations++
+            return inflate(...args)
+          },
+        )
+        expect(inflations).to.equal(1)
+        const [first, ...others] = Object.values(files)
+        expect(others).to.have.length(19)
+        expect(Buffer.from(first)).to.deep.equal(Buffer.from(content))
+        // the same array: a copy each would take far more memory than the file
+        others.forEach((file) => expect(file).to.equal(first))
+        expectLimitError(() =>
+          unzip(zip, limits({ maxUncompressedSize: maxUncompressedSize - 1 })),
+        )
       })
     })
   })
@@ -737,6 +793,88 @@ describe('unzipLimited', () => {
         ),
       ),
     )
+  })
+
+  it('rejects records that claim different stretches of the same data before inflating any', () => {
+    // 2,000 empty deflate blocks: they inflate to nothing, so the limits don't
+    // see the time it takes to inflate them for each record. Each claims the
+    // whole deflate stream, and one more byte of what follows than the last
+    const stream = Buffer.concat([
+      Buffer.alloc(2000 * 5, Buffer.from([0, 0, 0, 255, 255])),
+      Buffer.from([1, 0, 0, 255, 255]),
+    ])
+    const data = Buffer.concat([stream, Buffer.alloc(3)])
+    const sizes = [0, 1, 2].map((more) => stream.length + more)
+    for (const options of [{}, { maxUncompressedSize: null }]) {
+      let inflations = 0
+      const inflate = () => {
+        inflations++
+        return new Uint8Array(0)
+      }
+      expectInvalidZip(() =>
+        unzipLimited(zipOfRecords(data, sizes), limits(options), inflate),
+      )
+      expect(inflations).to.equal(0)
+      // only two of them: it could be an entry that declares too large a
+      // compressed size, and the one it runs into
+      unzipLimited(
+        zipOfRecords(data, sizes.slice(0, 2)),
+        limits(options),
+        inflate,
+      )
+      expect(inflations).to.equal(2)
+    }
+  })
+
+  it('reports a limit that overlapping records exceed too, whatever their order', () => {
+    // each claims the deflate stream and a byte more than the last (over twice
+    // the archive, together), and one of them declares 2 GiB
+    const stream = deflateSync(incompressible(1000))
+    const data = Buffer.concat([stream, Buffer.alloc(9)])
+    const sizes = Array.from({ length: 10 }, (_, i) => stream.length + i)
+    for (const bomb of [0, 9]) {
+      const zip = zipOfRecords(data, sizes)
+      const record = zip.readUInt32LE(zip.length - 22 + 16) + bomb * 50
+      zip.writeUInt32LE(2 ** 31, record + 24)
+      expectLimitError(() => unzipLimited(zip, limits()))
+    }
+  })
+
+  it('reads a block with a long run of literals of a bit each', () => {
+    // fflate's streaming Inflate makes room for 131,072 bytes at each push,
+    // block and match, and drops the literals past that: its pushes must be
+    // too small to hold more
+    const bits = [
+      '001', // a block with its own codes, not the last
+      '00000', // 257 literal codes,
+      '00000', // a distance code
+      '0111', // and 18 code length codes: a bit each for 18 and 1
+      `000000100${'000'.repeat(14)}100`,
+      '10110101', // 97 zeros
+      '0', // 'a': a bit
+      '11111111', // 138 zeros
+      '11001000', // 20 zeros
+      '0', // the end of the block: a bit
+      '0', // the distance code: a bit
+      '0'.repeat(200000), // 200,000 times 'a'
+      '1', // the end of the block
+      '100', // the last block, stored
+    ].join('')
+    const bytes = bits
+      .match(/.{1,8}/g)
+      .map((byte) => parseInt([...byte.padEnd(8, '0')].reverse().join(''), 2))
+    // big enough not to be inflated in one go
+    const stored = Buffer.from(incompressible(60000))
+    const length = Buffer.alloc(4)
+    length.writeUInt16LE(stored.length, 0)
+    length.writeUInt16LE(65535 - stored.length, 2)
+    const deflated = Buffer.concat([Buffer.from(bytes), length, stored])
+    const content = Buffer.concat([Buffer.alloc(200000, 'a'), stored])
+    const zip = zipOfDeflated('l.bin', deflated, content.length)
+    for (const inflate of Object.values(INFLATERS)) {
+      const files = unzipLimited(zip, limits(), inflate)
+      expect(content.equals(files['l.bin'])).to.equal(true)
+    }
   })
 
   it('charges a stored entry what it copies, whatever it declares', () => {

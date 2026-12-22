@@ -1,10 +1,49 @@
 const fs = require('fs')
+const { Readable } = require('stream')
+const { strToU8 } = require('fflate')
 
 const testutils = require('../utils/index')
+const { rezip } = require('../utils/zip-fixtures')
 
 const ExcelJS = verquire('exceljs')
 
 const TEST_FILE_NAME = './spec/out/wb.test.xlsx'
+
+// A workbook whose only worksheet has the XML `content`
+async function workbookOf(content) {
+  const wb = new ExcelJS.Workbook()
+  wb.addWorksheet('sheet')
+  return rezip(Buffer.from(await wb.xlsx.writeBuffer()), (files) => ({
+    ...files,
+    'xl/worksheets/sheet1.xml': strToU8(
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${content}</worksheet>`,
+    ),
+  }))
+}
+
+// Streams a workbook's worksheet: resolves with the widths of its columns as
+// its first row arrives, and its values by address
+async function streamWorksheet(buffer) {
+  let widths
+  const values = {}
+  for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+    Readable.from([buffer]),
+  )) {
+    for await (const row of worksheet) {
+      widths = widths || worksheet.columns.map((column) => column.width)
+      row.eachCell((cell) => {
+        values[cell.address] = cell.value
+      })
+    }
+  }
+  return { widths, values }
+}
+
+async function loadWorksheet(buffer) {
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buffer)
+  return wb.getWorksheet('sheet')
+}
 
 // need some architectural changes to make stream read work properly
 // because of: shared strings, sheet names, etc are not read in guaranteed order
@@ -402,6 +441,249 @@ describe('WorkbookReader', () => {
       return workbook.xlsx.read(
         fs.createReadStream('./spec/integration/data/bogus-defined-name.xlsx'),
       )
+    })
+  })
+
+  describe('with the columns of a streamed worksheet', () => {
+    const ROW = '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>'
+
+    it('should have the widths xlsx.load reads, by the first row', async () => {
+      const buffer = await workbookOf(
+        // one without a width of its own gets the default
+        `<cols><col min="1" max="1" width="20"/><col min="3" max="4" width="33"/><col min="5" max="5" hidden="1"/><col min="6" max="6" width=""/></cols>${ROW}`,
+      )
+      const { widths } = await streamWorksheet(buffer)
+      expect(widths).to.deep.equal([20, undefined, 33, 33, 9, 0])
+      const loaded = await loadWorksheet(buffer)
+      expect(loaded.columns.map((column) => column.width)).to.deep.equal(widths)
+    })
+
+    it('should have them too if defined out of order, or twice', async () => {
+      const buffer = await workbookOf(
+        `<cols><col min="2" max="2" width="33"/><col min="1" max="3" width="20"/></cols>${ROW}`,
+      )
+      const { widths } = await streamWorksheet(buffer)
+      // the first to reach a column counts, by where they start
+      expect(widths).to.deep.equal([20, 20, 20])
+      const loaded = await loadWorksheet(buffer)
+      expect(loaded.columns.map((column) => column.width)).to.deep.equal(widths)
+    })
+
+    it('should be null until the first row, and made anew then', async () => {
+      const buffer = await workbookOf(
+        `<cols><col min="1" max="1" width="20"/></cols>${ROW}`,
+      )
+      let rows = 0
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+      )) {
+        expect(worksheet.columns).to.equal(null)
+        // got too soon, it never gets its width
+        const early = worksheet.getColumn('A')
+        for await (const row of worksheet) {
+          rows += row.number
+          expect(worksheet.getColumn('A').width).to.equal(20)
+          expect(early.width).to.equal(undefined)
+        }
+      }
+      expect(rows).to.equal(1)
+    })
+
+    it('should stop at the last column a worksheet can have', async () => {
+      // A crafted file can claim billions. (These are few enough that a reader
+      // that made them all would fail this, not run out of memory.)
+      const { widths } = await streamWorksheet(
+        await workbookOf(
+          `<cols><col min="2" max="2" width="33"/><col min="16384" max="20000" width="20"/></cols>${ROW}`,
+        ),
+      )
+      expect(widths).to.have.length(16384)
+      expect(widths.slice(0, 3)).to.deep.equal([undefined, 33, undefined])
+      expect(widths[16383]).to.equal(20)
+      // none for one past it
+      const past = await streamWorksheet(
+        await workbookOf(
+          `<cols><col min="1" max="1" width="20"/><col min="30000" max="30001" width="33"/></cols>${ROW}`,
+        ),
+      )
+      expect(past.widths).to.deep.equal([20])
+    })
+
+    it('should be made only as far as they are asked for', async () => {
+      // each of a small file's sheets, of which there can be thousands, can
+      // define all of them
+      const buffer = await workbookOf(
+        `<cols><col min="1" max="16384" width="20"/></cols>${ROW}`,
+      )
+      let rows = 0
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+      )) {
+        for await (const row of worksheet) {
+          rows++
+          expect(row.getCell('A').value).to.equal(1)
+          expect(worksheet._columns).to.have.length(1)
+          expect(worksheet.getColumn('C').width).to.equal(20)
+          expect(worksheet._columns).to.have.length(3)
+          expect(worksheet.columns).to.have.length(16384)
+        }
+      }
+      expect(rows).to.equal(1)
+    })
+
+    it('should take no more definitions than it can use', async () => {
+      // a crafted file can have millions, to be sorted and kept
+      const buffer = await workbookOf(
+        `<cols>${'<col min="1" max="1" width="20"/>'.repeat(16384)}<col min="2" max="2" width="33"/></cols>${ROW}`,
+      )
+      let rows = 0
+      for await (const worksheet of new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+      )) {
+        for await (const row of worksheet) rows += row.number
+        expect(worksheet._definitions.cols).to.have.length(1)
+        expect(worksheet.columns).to.have.length(1)
+        expect(worksheet.columns[0].width).to.equal(20)
+      }
+      expect(rows).to.equal(1)
+    })
+
+    it('should be those of the first <cols> only', async () => {
+      const { widths } = await streamWorksheet(
+        await workbookOf(
+          `<cols><col min="1" max="1" width="20"/></cols><cols><col min="1" max="2" width="33"/></cols>${ROW}`,
+        ),
+      )
+      expect(widths).to.deep.equal([20])
+    })
+  })
+
+  describe('with a streamed worksheet whose XML is indented', () => {
+    const CELLS = `
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr">
+        <is>
+          <t>abc</t>
+        </is>
+      </c>
+      <c r="B1" t="inlineStr">
+        <is>
+          <t xml:space="preserve"> a &amp; b </t>
+        </is>
+      </c>
+      <c r="C1" t="str">
+        <v>abc</v>
+      </c>
+      <c r="D1" t="str">
+        <f>"x"</f>
+        <v>x</v>
+      </c>
+      <c r="E1">
+        <f>1+1</f>
+        <v>2</v>
+      </c>
+      <c r="F1" t="e">
+        <v>#N/A</v>
+      </c>
+      <c r="G1" t="b">
+        <v>1</v>
+      </c>
+      <c r="H1">
+        <v>1.5</v>
+      </c>
+    </row>
+  </sheetData>
+`
+
+    it('should not take the indentation as part of the values', async () => {
+      const buffer = await workbookOf(CELLS)
+      const { values } = await streamWorksheet(buffer)
+      expect(values).to.deep.equal({
+        A1: 'abc',
+        B1: ' a & b ',
+        C1: 'abc',
+        D1: { formula: '"x"', result: 'x' },
+        E1: { formula: '1+1', result: 2 },
+        F1: { error: '#N/A' },
+        G1: true,
+        H1: 1.5,
+      })
+      const loaded = await loadWorksheet(buffer)
+      Object.keys(values).forEach((address) => {
+        expect(loaded.getCell(address).value).to.deep.equal(values[address])
+      })
+    })
+
+    it('should not take the indentation as part of the shared strings', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addRow(['a', 'b', 'c'])
+      const buffer = rezip(
+        Buffer.from(await wb.xlsx.writeBuffer()),
+        (files) => ({
+          ...files,
+          'xl/sharedStrings.xml':
+            strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">
+  <si>
+    <t>abc</t>
+  </si>
+  <si>
+    <t xml:space="preserve"> a &amp; b </t>
+  </si>
+  <si>
+    <r>
+      <t>plain</t>
+    </r>
+    <r>
+      <rPr>
+        <b/>
+      </rPr>
+      <t xml:space="preserve"> bold</t>
+    </r>
+  </si>
+</sst>
+`),
+        }),
+      )
+      const texts = (value) =>
+        value.richText ? value.richText.map(({ text }) => text) : value
+      const { values } = await streamWorksheet(buffer)
+      expect(Object.values(values).map(texts)).to.deep.equal([
+        'abc',
+        ' a & b ',
+        ['plain', ' bold'],
+      ])
+      const loaded = await loadWorksheet(buffer)
+      Object.keys(values).forEach((address) => {
+        expect(texts(loaded.getCell(address).value)).to.deep.equal(
+          texts(values[address]),
+        )
+      })
+    })
+
+    it('should read an empty inline string as empty', async () => {
+      const { values } = await streamWorksheet(
+        await workbookOf(`
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr">
+        <is/>
+      </c>
+      <c r="B1" t="inlineStr">
+        <is>
+          <t/>
+        </is>
+      </c>
+      <c r="C1" t="inlineStr">
+        <is>
+        </is>
+      </c>
+    </row>
+  </sheetData>
+`),
+      )
+      expect(values).to.deep.equal({ A1: '', B1: '', C1: '' })
     })
   })
 })
