@@ -2252,12 +2252,15 @@ export namespace stream {
 
       /**
        * 	Specifies whether to use shared strings in the workbook. Default is false
+       * for a WorkbookWriter. `xlsx.write*()` always uses them
        */
       useSharedStrings: boolean
 
       /**
        * Specifies whether to add style information to the workbook.
-       * Styles can add some performance overhead. Default is false
+       * Styles can add some performance overhead. Conditional formats and
+       * table columns keep their styles either way. Default is false for a
+       * WorkbookWriter, and true for `xlsx.write*()`
        */
       useStyles: boolean
     }
@@ -2292,8 +2295,7 @@ export namespace stream {
 
     interface WorkbookStreamWriterOptions extends WorkbookWriterOptions {
       /**
-       * Specifies whether to add style information to the workbook.
-       * Styles can add some performance overhead. Default is false
+       * Zip options that are passed to Archiver. Default is undefined
        */
       zip: Partial<ArchiverZipOptions>
     }
