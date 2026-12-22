@@ -147,20 +147,93 @@ describe('Round trips', () => {
       used(1),
     )
     expect(await reload({ firstPageNumber: 1 })).to.deep.equal(used(1))
+    expect(await reload({ firstPageNumber: 0 })).to.deep.equal(used(0))
   })
-
-  it('keeps the older kind of password of a sheet', async () => {
-    const protection = '<sheetProtection sheet="1" password="CC1A"/>'
-    const buffer = patch(
-      await write((workbook) => {
-        workbook.addWorksheet('S').sheetProtection = { sheet: true }
-      }),
-      SHEET,
-      /<sheetProtection[^>]*>/,
-      protection,
-    )
-    const saved = await (await load(buffer)).xlsx.writeBuffer()
-    expect(read(saved, SHEET)).to.contain(protection)
+  ;[
+    ['the older kind', 'password="CC1A"'],
+    ['no spinCount', 'algorithmName="SHA-512" hashValue="a" saltValue="b"'],
+  ].forEach(([title, attributes]) => {
+    it(`keeps a password of a sheet with ${title}`, async () => {
+      const protection = `<sheetProtection sheet="1" ${attributes}/>`
+      const buffer = patch(
+        await write((workbook) => {
+          workbook.addWorksheet('S').sheetProtection = { sheet: true }
+        }),
+        SHEET,
+        /<sheetProtection[^>]*>/,
+        protection,
+      )
+      const saved = await (await load(buffer)).xlsx.writeBuffer()
+      expect(read(saved, SHEET)).to.contain(protection)
+    })
+  })
+  ;[
+    ['xlsx.write()', write, []],
+    [
+      'the streaming writer',
+      stream,
+      ['colBreaks', 'drawing', 'tableParts', 'extLst'],
+    ],
+  ].forEach(([writer, save, missing]) => {
+    it(`has the elements of a sheet in the order of the format in ${writer}`, async () => {
+      const buffer = await save((workbook) => {
+        const image = workbook.addImage({ base64: PNG, extension: 'png' })
+        const worksheet = workbook.addWorksheet('S', {
+          headerFooter: { oddHeader: 'x' },
+          pageSetup: { fitToPage: true, showGridLines: true },
+          properties: {
+            tabColor: { argb: 'FFFF0000' },
+            outlineProperties: { summaryBelow: false },
+          },
+          views: [{ showGridLines: false }],
+        })
+        worksheet.columns = [{ width: 20 }]
+        worksheet.autoFilter = 'A1:B2'
+        worksheet.sheetProtection = { sheet: true }
+        worksheet.mergeCells('C1:D1')
+        worksheet.getCell('A1').note = 'x'
+        worksheet.getCell('A2').value = { text: 'x', hyperlink: 'http://x.y' }
+        worksheet.getCell('A3').dataValidation = {
+          type: 'whole',
+          operator: 'equal',
+          formulae: [1],
+        }
+        worksheet.addConditionalFormatting({
+          ref: 'A1',
+          rules: [
+            {
+              type: 'dataBar',
+              gradient: false,
+              cfvo: [{ type: 'num', value: 1 }, { type: 'max' }],
+              color: { argb: 'FF00FF00' },
+            },
+          ],
+        })
+        worksheet.getRow(2).addPageBreak()
+        worksheet.addBackgroundImage(image)
+        if (missing.length) return
+        worksheet.getColumn(2).addPageBreak()
+        worksheet.addImage(image, 'E1:F2')
+        worksheet.addTable({
+          name: 'T',
+          ref: 'G1',
+          columns: [{ name: 'x' }],
+          rows: [[1]],
+        })
+      })
+      const order =
+        'tabColor outlinePr pageSetUpPr sheetViews sheetFormatPr cols sheetData sheetProtection autoFilter mergeCells conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks drawing legacyDrawing picture tableParts extLst'.split(
+          ' ',
+        )
+      // without the extLst of the rule
+      const xml = read(buffer, SHEET).replace(/<cfRule.*?<\/cfRule>/g, '')
+      const names = [...xml.matchAll(/<(\w+)/g)]
+        .map(([, name]) => name)
+        .filter((name) => order.includes(name))
+      expect(names).to.deep.equal(
+        order.filter((name) => !missing.includes(name)),
+      )
+    })
   })
 
   it('has the names of cells on a sheet with a line break in its name', async () => {
@@ -310,10 +383,11 @@ describe('Round trips', () => {
         columns: [{ name: 'x', filterButton: true }, { name: 'y' }],
         rows: [],
       })
+      worksheet.getRow(1).addPageBreak()
     })
 
     const names =
-      'date1904|blackAndWhite|draft|useFirstPageNumber|usePrinterDefaults|fitToPage|headings|gridLines|different\\w+|summary\\w+|\\w+Centered|rightToLeft|show\\w+|locked|hidden|hiddenButton|sheet|objects|scenarios|select\\w+|formatCells|sort'
+      'man|date1904|blackAndWhite|draft|useFirstPageNumber|usePrinterDefaults|fitToPage|headings|gridLines|different\\w+|summary\\w+|\\w+Centered|rightToLeft|show\\w+|locked|hidden|hiddenButton|sheet|objects|scenarios|select\\w+|formatCells|sort'
     let count = 0
     const parts = Object.entries(unzipSync(saved)).map(([name, data]) => [
       name,
@@ -329,7 +403,7 @@ describe('Round trips', () => {
           )
         : data,
     ])
-    expect(count).to.equal(33)
+    expect(count).to.equal(34)
 
     const model = async (buffer) => {
       const { properties, worksheets } = await load(buffer)
@@ -343,6 +417,7 @@ describe('Round trips', () => {
         pageSetup,
         sheetProtection,
         views,
+        rowBreaks: worksheet.rowBreaks,
         style,
         value,
         table: worksheet.getTable('T').model,
@@ -873,6 +948,24 @@ describe('Round trips', () => {
       const code = 'ERR_STREAM_PREMATURE_CLOSE'
       expect(await commit({ stream: closing() })).to.equal(code)
       expect(await commit({ stream: closing() }, wait())).to.equal(code)
+    })
+
+    it('settles for the output of the process', async () => {
+      const code = `
+        const { WorkbookWriter } = require('./spec/utils/verquire')('exceljs').stream.xlsx
+        const workbook = new WorkbookWriter({ stream: process.stdout })
+        workbook.addWorksheet('S').addRow([1]).commit()
+        workbook.commit().then(() => console.error('done'))
+      `
+      const { stdout, stderr } = await promisify(execFile)(
+        process.execPath,
+        ['-e', code],
+        { encoding: 'buffer' },
+      )
+      expect(stderr.toString().trim()).to.equal('done')
+      expect(
+        (await load(stdout)).getWorksheet('S').getCell('A1').value,
+      ).to.equal(1)
     })
 
     it('rejects a second commit', async () => {
