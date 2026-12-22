@@ -185,6 +185,14 @@ describe('Saving and loading', () => {
       expect(ws.getCell('A2').font).to.deep.equal({ bold: true })
     })
 
+    it('renames the totals before commit() too', () => {
+      const table = addTable(ws, 'A1')
+      table.getColumn(1).style = { font: { bold: true } }
+      table.name = 'new'
+
+      expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,new[b])')
+    })
+
     it('takes a new style of a column in a table from a file', async () => {
       addTable(ws, 'A1')
       const style = { font: { bold: true } }

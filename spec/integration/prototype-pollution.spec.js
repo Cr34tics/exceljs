@@ -345,6 +345,15 @@ describe('names that every object inherits', () => {
       })
     })
 
+    it(`keeps a table that is renamed to ${name}`, () => {
+      const ws = workbookWithTable().getWorksheet('sheet')
+      const table = ws.getTable('table')
+      table.name = name
+
+      expect(ws.getTables()).to.deep.equal([table])
+      expect(ws.getTable(name)).to.equal(table)
+    })
+
     // Column has a font, and a number that can't be set
     it(`keeps the values of the columns next to ${name}`, () => {
       const ws = new ExcelJS.Workbook().addWorksheet('sheet')
