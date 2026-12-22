@@ -1,3 +1,5 @@
+const { PassThrough, Readable } = require('stream')
+
 const { load, patch, read } = require('../utils/patch-xlsx')
 
 const ExcelJS = verquire('exceljs')
@@ -11,6 +13,13 @@ const write = async (fill) => {
   fill(workbook)
   return workbook.xlsx.writeBuffer()
 }
+
+// Resolves to the error of a promise
+const errorOf = (promise) =>
+  promise.then(
+    () => undefined,
+    (error) => error,
+  )
 
 describe('Round trips', () => {
   describe('print areas and titles', () => {
@@ -146,6 +155,67 @@ describe('Round trips', () => {
         const saved = await (await load(buffer)).xlsx.writeBuffer()
         expect(read(saved, SHEET).match(FORMAT)[0]).to.equal(format)
       })
+    })
+  })
+
+  describe('CSV', () => {
+    const readRow = async (text) =>
+      (await new ExcelJS.Workbook().csv.read(Readable.from([text])))
+        .getRow(1)
+        .values.slice(1)
+
+    it('makes numbers of numbers only', async () => {
+      expect(
+        await readRow(
+          '1,-3e2, 4 ,.5,007,-Infinity,Infinity,  ,\t,0x1F,0b11,NaN',
+        ),
+      ).to.deep.equal([
+        1,
+        -300,
+        4,
+        0.5,
+        7,
+        '-Infinity',
+        'Infinity',
+        '  ',
+        '\t',
+        '0x1F',
+        '0b11',
+        'NaN',
+      ])
+    })
+
+    it('reads the booleans of Excel', async () => {
+      expect(await readRow('TRUE,FALSE,true,false,True')).to.deep.equal([
+        true,
+        false,
+        true,
+        false,
+        'True',
+      ])
+    })
+
+    it('rejects if the stream or file fails', async () => {
+      const { csv } = new ExcelJS.Workbook()
+      const failing = () =>
+        new PassThrough({
+          read() {
+            this.destroy(new Error('gone'))
+          },
+          write(chunk, encoding, callback) {
+            callback(new Error('gone'))
+          },
+        })
+      csv.workbook.addWorksheet('S').addRow([1])
+      expect((await errorOf(csv.write(failing()))).message).to.equal('gone')
+      expect((await errorOf(csv.read(failing()))).message).to.equal('gone')
+      expect((await errorOf(csv.writeFile('./missing/x.csv'))).code).to.equal(
+        'ENOENT',
+      )
+      // Windows can't open a folder, other systems can't read it
+      expect((await errorOf(csv.readFile('./spec'))).code).to.match(
+        /^(EISDIR|EPERM|EACCES)$/,
+      )
     })
   })
 })

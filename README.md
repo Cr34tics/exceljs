@@ -2096,6 +2096,8 @@ worksheet.addConditionalFormatting({
 | containsText | Applies formatting based on whether cell a specific text                              |
 | timePeriod   | Applies formatting based on whether cell datetime value lies within a specified range |
 
+Rules of the types beginsWith, endsWith, notContainsText, duplicateValues and uniqueValues in a file are kept as they are.
+
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->
 
 | Field    | Optional | Default      | Description                                                                                                           |
@@ -2637,7 +2639,7 @@ const options = {
     transform: (row) =>
       row.map((value) =>
         typeof value === 'string'
-          ? value.replace(/(?<=^|[",;|\t\r\n])(?=[=+\-@])/g, "'")
+          ? value.replace(/(?<=^|[",;|\t\r\n])(?=[=+\-@＝＋－＠])/g, "'")
           : value,
       ),
   },
