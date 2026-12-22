@@ -200,12 +200,18 @@ describe('Cell', () => {
     expect(a1.master).to.equal(a1)
   })
 
-  ;['', 0, undefined].forEach((text) => {
+  ;[
+    ['', ''],
+    [0, '0'],
+    [undefined, ''],
+    [{ richText: [{ text: 'a' }, { text: 'b' }] }, 'ab'],
+  ].forEach(([text, string]) => {
     it(`takes a hyperlink with the text ${JSON.stringify(text)}`, () => {
       const a1 = sheetMock.getCell('A1')
       a1.value = { text, hyperlink: 'http://www.link.com' }
       expect(a1.type).to.equal(Enums.ValueType.Hyperlink)
-      expect(a1.text).to.equal(text)
+      expect(a1.value.text).to.equal(text)
+      expect(a1.text).to.equal(string)
       expect(a1.hyperlink).to.equal('http://www.link.com')
     })
   })

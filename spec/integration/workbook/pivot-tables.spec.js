@@ -8,6 +8,7 @@ const fsReadFileAsync = promisify(fs.readFile)
 const { unzipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
+const parseSax = verquire('utils/parse-sax')
 
 const PIVOT_TABLE_FILEPATHS = [
   'xl/pivotCache/pivotCacheRecords1.xml',
@@ -56,6 +57,52 @@ describe('Workbook', () => {
           expect(files[filepath]).to.not.be.undefined()
         }
       })
+    })
+
+    it('stores names and values with characters that XML reserves', async () => {
+      const workbook = new ExcelJS.Workbook()
+      const source = workbook.addWorksheet('Sheet1')
+      source.addRows([
+        ['A & B', 'C', '"D"'],
+        ['x < 1', 'one\r\ntwo', 5],
+        ['_x0041_', 'c', '<6>'],
+      ])
+      workbook.addWorksheet('Sheet2').addPivotTable({
+        sourceSheet: source,
+        rows: ['A & B'],
+        columns: ['C'],
+        values: ['"D"'],
+        metric: 'sum',
+      })
+      const files = unzipSync(new Uint8Array(await workbook.xlsx.writeBuffer()))
+
+      const read = async (filepath, element, attribute) => {
+        const values = []
+        for await (const events of parseSax([Buffer.from(files[filepath])])) {
+          events.forEach(({ eventType, value }) => {
+            if (eventType === 'opentag' && value.name === element) {
+              values.push(value.attributes[attribute])
+            }
+          })
+        }
+        return values
+      }
+      const [records, definition, , table] = PIVOT_TABLE_FILEPATHS
+      expect(await read(definition, 'cacheField', 'name')).to.deep.equal([
+        'A & B',
+        'C',
+        '"D"',
+      ])
+      expect(await read(definition, 's', 'v')).to.deep.equal([
+        '_x005F_x0041_',
+        'x < 1',
+        'c',
+        'one_x000D_\ntwo',
+      ])
+      expect(await read(records, 's', 'v')).to.deep.equal(['<6>'])
+      expect(await read(table, 'dataField', 'name')).to.deep.equal([
+        'Sum of "D"',
+      ])
     })
 
     it('if pivot table NOT added, then certain xml and rels files are not added', () => {
