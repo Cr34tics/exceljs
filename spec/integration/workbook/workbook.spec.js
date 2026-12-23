@@ -515,6 +515,23 @@ describe('Workbook', () => {
         })
     })
 
+    it('csv of formulas and rich text, below empty rows', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('blort')
+      ws.getRow(3).values = [
+        { formula: '1/0', result: { error: '#DIV/0!' } },
+        { formula: '1+1', result: 2 },
+        { formula: 'DATE(2026,1,2)', result: new Date(Date.UTC(2026, 0, 2)) },
+        { sharedFormula: 'B3' },
+        { richText: [{ text: 'a' }, { font: { bold: true }, text: 'b' }] },
+      ]
+      ws.getCell('A5').value = 'end'
+      const options = { dateFormat: 'YYYY-MM-DD', dateUTC: true }
+      expect((await wb.csv.writeBuffer(options)).toString()).to.equal(
+        '\n\n#DIV/0!,2,2026-01-02,,ab\n\nend',
+      )
+    })
+
     it('csv file', function () {
       this.timeout(5000)
 

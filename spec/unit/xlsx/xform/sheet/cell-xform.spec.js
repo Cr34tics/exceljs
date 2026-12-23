@@ -22,7 +22,7 @@ const fakeStyles = {
 }
 
 const fakeHyperlinkMap = {
-  H1: 'http://www.foo.com',
+  H1: { target: 'http://www.foo.com', tooltip: 'Foo' },
 }
 
 const expectations = [
@@ -145,6 +145,69 @@ const expectations = [
     },
     tests: ['parse', 'reconcile'],
     options: { hyperlinkMap: fakeHyperlinkMap, styles: fakeStyles },
+  },
+  {
+    title: 'String with escapes, not shared',
+    create() {
+      return new CellXform()
+    },
+    preparedModel: {
+      address: 'A1',
+      type: Enums.ValueType.String,
+      value: 'one\r\n_x0041_',
+    },
+    xml: '<c r="A1" t="inlineStr"><is><t xml:space="preserve">one_x000D_\n_x005F_x0041_</t></is></c>',
+    tests: ['render', 'renderIn'],
+  },
+  {
+    title: 'Hyperlink on an error',
+    create() {
+      return new CellXform()
+    },
+    parsedModel: {
+      address: 'A1',
+      type: Enums.ValueType.Error,
+      value: { error: '#N/A' },
+    },
+    reconciledModel: {
+      address: 'A1',
+      type: Enums.ValueType.Hyperlink,
+      text: '#N/A',
+      hyperlink: 'http://www.link.com',
+    },
+    tests: ['reconcile'],
+    options: {
+      hyperlinkMap: { A1: { target: 'http://www.link.com' } },
+      styles: fakeStyles,
+    },
+  },
+  {
+    title: 'Hyperlink with RichText, not shared',
+    create() {
+      return new CellXform()
+    },
+    preparedModel: {
+      address: 'A1',
+      type: Enums.ValueType.Hyperlink,
+      text: { richText: [{ text: 'link' }] },
+      hyperlink: 'http://www.link.com',
+    },
+    xml: '<c r="A1" t="inlineStr"><is><r><t>link</t></r></is></c>',
+    tests: ['render', 'renderIn'],
+  },
+  {
+    title: 'Hyperlink whose text is null',
+    create() {
+      return new CellXform()
+    },
+    preparedModel: {
+      address: 'A1',
+      type: Enums.ValueType.Hyperlink,
+      text: null,
+      hyperlink: 'http://www.link.com',
+    },
+    xml: '<c r="A1" t="str"><v/></c>',
+    tests: ['render', 'renderIn'],
   },
   {
     title: 'Inline String with RichText',
@@ -332,6 +395,7 @@ const expectations = [
       type: Enums.ValueType.Hyperlink,
       text: 'www.foo.com',
       hyperlink: 'http://www.foo.com',
+      tooltip: 'Foo',
     },
     tests: ['prepare', 'render', 'renderIn', 'parse', 'reconcile'],
     options: {

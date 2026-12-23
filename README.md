@@ -2455,9 +2455,11 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-| Field       | Required | Type  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------- | -------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ignoreNodes | N        | Array | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`, |
+| Field               | Required | Type   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------- | -------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ignoreNodes         | N        | Array  | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`, |
+| maxEntries          | N        | Number | Maximum number of entries (files and directories) in the zip archive. Default `10000`. Pass `null` or `Infinity` to disable. See [Zip bomb limits](#zip-bomb-limits).                                                                                                                                                                                                                                                                         |
+| maxUncompressedSize | N        | Number | Maximum total uncompressed size of the archive, in bytes. Default `1073741824` (1 GiB). Pass `null` or `Infinity` to disable. See [Zip bomb limits](#zip-bomb-limits).                                                                                                                                                                                                                                                                        |
 
 ```javascript
 // read from a file
@@ -2484,6 +2486,71 @@ await workbook.xlsx.load(data, {
 })
 // ... use workbook
 ```
+
+##### Zip bomb limits
+
+An xlsx file is a zip archive, and a small crafted file can decompress to gigabytes of data (a "zip bomb").
+Reading therefore enforces two limits by default:
+
+| Limit                 | `xlsx.load` / `read` / `readFile` | Streaming `WorkbookReader` |
+| --------------------- | --------------------------------- | -------------------------- |
+| `maxEntries`          | 10,000 entries                    | 10,000 entries             |
+| `maxUncompressedSize` | 1 GiB                             | 4 GiB                      |
+
+`maxEntries` covers every entry in the archive. For `xlsx.load` / `read` / `readFile`, which inflate every entry, so does `maxUncompressedSize`: entries exceljs never reads (embeddings, charts, ...) count too.
+`xlsx.load` / `read` / `readFile` add up the uncompressed size each zip entry declares before inflating any of them, then also count what each entry actually inflates to, so an archive that lies about its sizes is rejected too.
+An entry whose declared size is merely wrong is read in full (earlier versions cut it short to that size). One that declares less than it inflates to is inflated again, bounded by what is left of the limit: it can briefly cost up to about twice that (its output, and the copy it is joined into), plus, on Node, a first pass up to its declared size.
+`xlsx.load` reads entries stored uncompressed straight from the buffer you pass it, so don't modify that buffer until `load()` settles (`read` and `readFile` read their own copy).
+`xlsx.read` / `readFile` first buffer the whole (compressed) input, which neither limit bounds: check the size of a stream or file you don't trust before reading it.
+The streaming reader counts the bytes it actually inflates, as they are inflated. Bytes outside its entries (anything between the central directory and its end record, or a CRX header before the archive) are not entries, so neither limit sees them: the zip parser buffers them at a CPU cost that grows quadratically with their size (tens of MiB take seconds to a minute). For an untrusted stream, keep its size cap small: checking that it starts with `PK\x03\x04` rules out a CRX header, but not junk before the end record of an otherwise valid archive. It doesn't inflate the parts it doesn't read (media, themes, drawings, and parts its options leave out, such as `xl/styles.xml` with `styles: 'ignore'`): it skips their compressed data, so they can't be a bomb, and only their compressed size counts towards `maxUncompressedSize`.
+It streams a worksheet that comes after the parts it depends on, and holds any other in memory. With `sharedStrings: 'cache'` (the default), those parts are `xl/workbook.xml`, its rels, the shared strings if the rels list any and, with `styles: 'cache'`, the styles if the rels list any. In files written by Excel and exceljs, some of these come after the worksheets. A worksheet stored before the shared strings or the workbook rels is held until the end of the archive; one stored after both, only until the styles and `xl/workbook.xml` have been read. In a workbook whose rels list no shared strings (e.g. one of only numbers), a worksheet that is held, and any after it, is held until the end of the archive; with `hyperlinks: 'emit'`, every worksheet of such a workbook is, as before. (A `xl/sharedStrings.xml` that the rels don't list isn't waited for.) With `sharedStrings: 'emit'` or `'ignore'`, it holds every worksheet until the end of the archive, as before. With `worksheets: 'ignore'` it holds none. It hands the zip parser one chunk of its input at a time, and once a few entries are queued it stops reading its input until it catches up, through backpressure. That also holds back any other stream the input is piped to, until the zip parser has the whole archive, or the read stops or fails, so don't wait for that stream to finish inside the loop. The reader can't take back what it has already received, so how far it gets ahead depends on the size of the input's chunks: two to five from a file (64 KiB each), more if parts it skips come next (it reads past those without keeping them), and a whole archive passed as one chunk is parsed ahead in full.
+
+The limits bound the bytes inflated, not memory use: what they let through can still cost a lot of memory.
+Nor do they bound the time inflating takes, as crafted data can take long to inflate to nothing. That time grows with the size of the file, not with the number of entries that share its data: up to about 0.4 seconds per MiB on Node, but tens of seconds per MiB in the browser bundle. Cap the size of a file you don't trust, and in a browser load it in a worker.
+For a typical workbook, `xlsx.load` / `read` / `readFile` need several times the uncompressed size in memory (about 3x for media, 13-20x for worksheet XML), and the streaming reader may hold up to `maxUncompressedSize` of worksheets it buffers. The parts the streaming reader keeps in memory (cached shared strings and styles, `xl/workbook.xml` and its rels) cost several times their size too (2-7x), so even a small archive whose shared strings inflate to a gigabyte, within the 4 GiB default, can take several gigabytes.
+Crafted XML can cost far more. `xlsx.load` / `read` / `readFile` expand ranges cell by cell (a merged cell, defined name or data validation spanning a whole sheet, or a column definition with a huge `max`), so a workbook of a few kilobytes can exhaust the heap. The streaming reader doesn't, but crafted shared or inline strings (or styles, if it caches them) cost it 20-40x their size, and crafted workbook rels, which it always reads, 10-25x: a file of 200 KB, within a limit of 100 MiB, can take 2 GB.
+On a service that reads untrusted uploads, set `maxUncompressedSize` low (e.g. `100 * 1024 * 1024`), cap the size of the upload itself, prefer the streaming reader, and run either reader in a worker or process with a memory limit.
+(With `xlsx.load` / `read` / `readFile`, an XML part over 512 MiB fails with V8's `ERR_STRING_TOO_LONG` if they parse it; the streaming reader decodes parts chunk by chunk and is not affected.)
+
+The limits are read from the options object's own properties only: limits inherited from a prototype are ignored.
+
+When a limit is exceeded, the read fails with an `Error` whose `code` is `'ERR_ZIP_LIMIT_EXCEEDED'`.
+`xlsx.load` / `read` / `readFile` and the streaming reader's `for await` / `parse()` interfaces reject with it;
+the streaming reader's event-based `read()` emits it on the reader's `'error'` event instead, so listen for that rather than relying on `try` / `catch`:
+
+```javascript
+try {
+  await workbook.xlsx.load(data, { maxUncompressedSize: 100 * 1024 * 1024 })
+} catch (error) {
+  if (error.code === 'ERR_ZIP_LIMIT_EXCEEDED') {
+    // reject the upload
+  }
+}
+
+// streaming reader, event-based: errors arrive as an 'error' event
+const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(stream, {
+  maxUncompressedSize: 100 * 1024 * 1024,
+})
+workbookReader.on('error', (error) => {
+  if (error.code === 'ERR_ZIP_LIMIT_EXCEEDED') {
+    // reject the upload
+  }
+  // a stream you pass in stays yours: destroy it (but resume() an HTTP request
+  // you answer: destroying it closes the connection, so no answer arrives)
+  stream.destroy()
+})
+await workbookReader.read()
+```
+
+Pass a larger number to raise a limit, or `null` / `Infinity` to disable it for trusted input.
+That disables the limits only: `xlsx.load` / `read` / `readFile` still reject some corrupt archives that earlier versions read (a central directory with a bad signature, records that run past the end of the data, records whose compressed data adds up to more than twice the size of the file, counting data that several records share once, a zip64 extra field too short for the sizes it must hold, or, on Node, deflate data only zlib finds corrupt, such as a stored block whose length check is wrong). Such errors, and those for deflate data that can't be inflated, have the `code` `'ERR_INVALID_ZIP'` and the message "Can't read the loaded zip file: it is not a valid zip archive" (for deflate data, the inflater's own error is the `cause`). Where earlier versions failed, it was with "Can't read the data of 'the loaded zip file'. Is it in a supported JavaScript type ...", which is now kept for input of an unsupported type: match on the `code`, not the message. An entry in a compression method that can't be read (e.g. Deflate64) fails with `'ERR_UNSUPPORTED_ZIP_COMPRESSION'` instead. (In the browser bundle, which inflates with fflate rather than Node's zlib, such deflate data still goes unnoticed: the entry reads with whatever data it holds.)
+The streaming reader uses neither code: a file that isn't a zip, is empty or is cut off fails without a `code`, and data that can't be inflated fails with zlib's own (e.g. `'Z_DATA_ERROR'`). It doesn't notice bad data in a part it skips.
+
+```javascript
+await workbook.xlsx.readFile(filename, { maxUncompressedSize: null })
+```
+
+A limit must be a non-negative safe integer (up to `Number.MAX_SAFE_INTEGER`), `null` or `Infinity`. Anything else (a negative or fractional number, `NaN`, a string such as `'10'`) is a `TypeError`, not a limit error: `xlsx.load` / `read` / `readFile` reject with it, and the streaming `WorkbookReader` constructor throws it.
 
 #### Writing XLSX[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2772,17 +2839,19 @@ await workbook.commit()
 
 The streaming XLSX workbook reader is available in the ExcelJS.stream.xlsx namespace.
 
-The constructor takes a required input argument and an optional options argument:
+The constructor takes an input argument (or give it to `read()` / `parse()` instead) and an optional options argument:
 
-| Argument              | Description                                                                                                                                                                                                                                                                             |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| input (required)      | Specifies the name of the file or the readable stream from which to read the XLSX workbook.                                                                                                                                                                                             |
-| options (optional)    | Specifies how to handle the event types occuring during the read parsing.                                                                                                                                                                                                               |
-| options.entries       | Specifies whether to emit entries (`'emit'`) or not (`'ignore'`). Default is `'emit'`.                                                                                                                                                                                                  |
-| options.sharedStrings | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
-| options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'cache'`.                                                                                        |
-| options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'cache'`.                                                                                                                   |
-| options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`.                                                                                                                                                                                               |
+| Argument                    | Description                                                                                                                                                                                                                                                                             |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| input (optional)            | Specifies the name of the file or the readable stream from which to read the XLSX workbook. If left out, pass it to `read()` or `parse()`.                                                                                                                                              |
+| options (optional)          | Specifies how to handle the event types occuring during the read parsing.                                                                                                                                                                                                               |
+| options.entries             | Specifies whether to emit an `'entry'` event, `{ type, id }`, for each `'workbook'`, `'worksheet'`, `'hyperlinks'`, `'shared-strings'` and `'styles'` part it meets (`'emit'`) or not (`'ignore'`). Default is `'ignore'`.                                                              |
+| options.sharedStrings       | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
+| options.hyperlinks          | Specifies whether to emit hyperlinks (`'emit'`) or whether to ignore them (`'ignore'`). `'cache'` only keeps each linked cell's relationship id, without the target, on `worksheet.hyperlinks`: it doesn't change the cells (nor did it in earlier versions). Default is `'ignore'`.    |
+| options.styles              | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`), in which case dates are read as numbers. Default is `'ignore'`.                                                                         |
+| options.worksheets          | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`.                                                                                                                                                                                               |
+| options.maxEntries          | Maximum number of entries in the zip archive. Default is `10000`. Use `null` or `Infinity` to disable. See [Zip bomb limits](#zip-bomb-limits).                                                                                                                                         |
+| options.maxUncompressedSize | Maximum total bytes inflated from the archive's entries. Default is `4294967296` (4 GiB). Use `null` or `Infinity` to disable. See [Zip bomb limits](#zip-bomb-limits).                                                                                                                 |
 
 ```js
 const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader('./file.xlsx')
@@ -2793,11 +2862,30 @@ for await (const worksheetReader of workbookReader) {
 }
 ```
 
-Please note that `worksheetReader` returns an array of rows rather than each row individually for performance reasons: https://github.com/nodejs/node/issues/31979
+Iterating `worksheetReader`, as above, yields one `Row` at a time. `worksheetReader.parse()` yields arrays of `{ eventType, value }` events instead, for performance reasons: https://github.com/nodejs/node/issues/31979
+
+The reader streams the archive once, so read each worksheet inside the loop, and `await` that, before moving on or leaving the loop.
+Depending on the order of the parts in the file, a worksheet is either streamed or held in memory (see [Zip bomb limits](#zip-bomb-limits)). A streamed one is discarded as soon as the loop moves on or is left, by `break`, `return` or an error: reading or iterating it after that, or still iterating it in the background, fails with "Stream was already consumed" (earlier versions could still read the worksheet the loop was left at). One held in memory can still be read. Don't rely on either. (The reader does let a worksheet's `read()` that is under way finish.)
+A worksheet can be read only once. Iterating it a second time throws "Worksheet was already read" (earlier versions yielded no rows). Once you have iterated it, even partly, its `read()` fails with the same error: it rejects, and the worksheet's `'error'` listeners get it (earlier versions emitted `'finished'`).
+Worksheets come in the order the file stores them, which isn't always that of the workbook's tabs, with one exception, as in earlier versions: with `sharedStrings: 'cache'` (the default), in a workbook with shared strings, those stored before the shared strings or the workbook rels come after all the others. Go by a worksheet's `name` or `id`, not by its position. Like `xlsx.load`, the reader leaves out, without an error, any worksheet the file doesn't store as `xl/worksheets/sheet<number>.xml`.
+Shared and inline strings read as with `xlsx.load`: rich text gives `{ richText: [{ font, text }] }`, where a run without formatting has no `font`, and an empty string gives `''`, except that `xlsx.load` gives an empty inline string no value. (Earlier versions got some of the fonts wrong, gave `font: null` for a run without formatting and `null` for an empty shared string, and read only the last run of an inline string.)
+In both readers, `_xHHHH_` escapes in strings and in the text results of formulas are decoded, such as `_x000D_`, a carriage return (earlier versions decoded only those in shared strings and rich text, and only with `xlsx.load`). `xlsx.load` decodes those in the column names of tables, the messages of data validations and the tips of links too. The writers escape a carriage return, and text that looks like such an escape, in the same way, so both read back as they were (earlier versions wrote them as they are, and they read as a line feed and as the character the escape stands for).
+A worksheet whose relationship has an absolute target (`/xl/worksheets/sheet1.xml`) gets its `name`, `id` and `state` from the workbook too (earlier versions named it `Sheet1`).
+With `sharedStrings: 'emit'` or `'ignore'`, a cell with a shared string has the value `{ sharedString: <index> }` and the type `SharedString` (earlier versions gave the first shared string, index 0, the type `String`).
+A worksheet's `columns` and `getColumn()` give the widths in the file from its first row on (earlier versions gave none). A column's `hidden`, `outlineLevel` and `style` are not read.
+A worksheet whose XML is cut off fails the read (the streaming reader of earlier versions read it as a shorter sheet). The same goes for any part `xlsx.load` / `read` / `readFile` parse. A part without any XML element (empty, only whitespace, or only the XML declaration and comments) doesn't count as cut off: as before, the streaming reader reads such a worksheet as an empty one, but `xlsx.load` / `read` / `readFile` fail with a `TypeError` on such a worksheet, `xl/workbook.xml` or `docProps/app.xml`, and on most other parts if the workbook uses them. One with only a `<!DOCTYPE>` and no element now fails in both readers.
+An archive that ends inside the comment of its end-of-central-directory record fails the streamed read as truncated, although its entries were all read.
+
+Options given to `read()` / `parse()` that set only zip limits (e.g. `{ maxUncompressedSize }`) apply those limits to that call and keep the reader's other options.
+Any other options (`{}` included) replace the reader's options entirely, as before: pass every option you need, as those left out are unset rather than defaulted. Options that object inherits, such as a class's getters, count as given; limits it inherits don't. (The constructor reads own properties only.)
+A limit given to a call applies to that call only; otherwise those set on `reader.options`, then the constructor's, apply. Only the constructor's limits last: limits set on `reader.options` are replaced, with the rest of the reader's options, by the next call that is given options other than limits.
+An option given to the constructor as `undefined` gets its default (earlier versions left it unset).
+With `hyperlinks: 'emit'`, the workbook reader reads each hyperlinks reader itself before it moves on, so listen for `'hyperlink'` in your `'hyperlinks'` handler or loop body: a later `read()` only waits for that read, and delivers nothing new. (If you leave a `parse()` loop at a hyperlinks reader, it isn't read, and a later `read()` of it fails with "Stream was already consumed".) It reads them even when nothing listens (e.g. in a `for await` over the worksheets), so a malformed hyperlinks part fails the read: leave `hyperlinks` at `'ignore'` if you don't use them.
+With `hyperlinks: 'cache'`, `worksheet.hyperlinks` (e.g. `{ A1: { ref: 'A1', rId: 'rId1' } }`) is complete only once the worksheet has been read to its end: the links follow the rows in the file.
 
 ###### Iterating over all events(#contents)<!-- Link generated with jump2header -->
 
-Events on workbook are 'worksheet', 'shared-strings' and 'hyperlinks'. Events on worksheet are 'row' and 'hyperlinks'.
+Events on workbook are 'worksheet', 'shared-strings' and 'hyperlinks'. Events on worksheet are 'row' and, with `hyperlinks: 'emit'`, 'hyperlink' (`{ ref, rId }`, the cell and its relationship; `rId` is undefined for a link within the workbook); the hyperlinks reader emits 'hyperlink' (`{ type, rId, target, targetMode }`).
 
 ```js
 const options = {
@@ -2853,6 +2941,21 @@ workbookReader.on('error', (err) => {
   // ...
 })
 ```
+
+`read()` reads each worksheet itself, emitting its rows as `'row'` events: iterating a worksheet (or calling its `parse()`) in a `'worksheet'` listener throws at once, and `read()` then fails with the same error, on its `'error'` event. In an `async` listener the throw is also a rejection of the listener's own promise, which nothing handles unless you catch it. To iterate worksheets, iterate the workbook reader with `for await` instead (earlier versions let a listener iterate, which could stall or cut off the read).
+`read()` doesn't wait for an `async` `'worksheet'` or `'hyperlinks'` listener: attach the `'row'`, `'hyperlink'`, `'finished'` and `'error'` listeners you need before awaiting a timer or I/O (a file, a database), as events that come before they are attached are lost, without an error. To do such work before or between rows, iterate the workbook reader with `for await` instead.
+With `hyperlinks: 'emit'`, a hyperlinks reader has the `id` of its worksheet. If its part comes before the workbook's own parts in the archive, it has the number in the worksheet's file name instead.
+With `entries: 'emit'`, a worksheet that isn't held in memory (see [Zip bomb limits](#zip-bomb-limits)) is reported at its place in the archive, which may be before parts that come after it.
+
+A worksheet or hyperlinks part that fails to parse fails the whole read, so it ends with `'error'` on the workbook reader rather than `'end'`.
+An `'error'` listener on the worksheet or hyperlinks reader is still called, but no longer turns the failure into a successful read, so always listen for `'error'` on the workbook reader. (A listener that awaits a worksheet's `read()` sees that rejection too; catch it.)
+So does an archive that ends before its end-of-central-directory record, even between two entries (earlier versions read it as a shorter workbook).
+So does a stream you passed in that fails or closes before it has received all its data, such as a cancelled upload or a reset connection (earlier versions could wait forever). Once it has, a read under way goes on whatever happens to the stream, so an HTTP client needn't wait for the answer. (A stream without `unpipe()`, such as one of `streamx`, must have delivered its data too.)
+A stream you passed in stays yours. After a complete read it runs on to its end, so it emits `'end'`, and whatever follows the archive in it is discarded. A duplex stream that isn't a `Transform` (a socket, a piped `process.stdin`) may have more to come, so it is left paused where the archive ended instead: read on from there, `resume()` it or destroy it (if the chunk that ended the archive held more, that part is lost, and the stream runs on too). With a duplex stream built on `readable-stream` 2 or 3, what already waits behind the archive is lost; one of `streamx` runs on, so only a `'data'` listener gets what follows.
+After an error, or when you stop reading early, the reader closes a file it opened itself but leaves a stream you passed in open, and paused unless it is also piped elsewhere: destroy it, or `resume()` it if you listen for its `'data'` yourself. (A stream without `unpipe()` can't be let go of, and runs on to its end instead. That lets `tar-stream` go on to the next entry, but stop a download from the `request` package with its `abort()`, or with its `pause()` once the read is over.) Keep an `'error'` listener on it too: the reader only handles its errors while it reads.
+A path may also name a pipe (a FIFO, or `/dev/stdin` fed by another process). The read settles once the archive has been read, but the process can't exit until the pipe's writer writes more or closes its end (nor could it in earlier versions). Where that matters, pass a stream, such as `process.stdin`, and destroy it yourself.
+Emitted hyperlink relationships have type `RelationshipType.Hyperlink` (earlier versions said `RelationshipType.Styles`).
+With `sharedStrings: 'emit'`, `parse()` yields each shared string as `{ eventType: 'shared-strings', value: { index, text } }`, and `read()` emits it as a `'shared-strings'` event (earlier versions yielded a bare `{ index, text }` and never emitted the event).
 
 # Browser[⬆](#contents)<!-- Link generated with jump2header -->
 

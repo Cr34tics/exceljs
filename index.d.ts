@@ -1,3 +1,5 @@
+import { EventEmitter } from 'events'
+
 declare interface Buffer extends ArrayBuffer {}
 
 export declare enum RelationshipType {
@@ -375,13 +377,7 @@ export declare enum ErrorValue {
 
 export interface CellErrorValue {
   error:
-    | '#N/A'
-    | '#REF!'
-    | '#NAME?'
-    | '#DIV/0!'
-    | '#NULL!'
-    | '#VALUE!'
-    | '#NUM!'
+    '#N/A' | '#REF!' | '#NAME?' | '#DIV/0!' | '#NULL!' | '#VALUE!' | '#NUM!'
 }
 
 export interface RichText {
@@ -1264,10 +1260,7 @@ export type ConditionalFormattingRule =
   | DataBarRuleType
 
 export type RowValues =
-  | CellValue[]
-  | { [key: string]: CellValue }
-  | undefined
-  | null
+  CellValue[] | { [key: string]: CellValue } | undefined | null
 
 export interface ConditionalFormattingOptions {
   ref: string
@@ -1532,9 +1525,7 @@ export interface Worksheet {
     range: Range | string | Location,
     formula: string,
     results?:
-      | ((r: number, c: number) => string | number)
-      | number[]
-      | number[][],
+      ((r: number, c: number) => string | number) | number[] | number[][],
   ): void
 
   /**
@@ -1686,7 +1677,52 @@ export interface ZipGeneratorOptions {
  */
 export type JSZipGeneratorOptions = ZipGeneratorOptions
 
-export interface XlsxReadOptions {
+/**
+ * Limits that guard against zip decompression bombs when reading an XLSX file.
+ * Omit a limit to use the default; pass `null` or `Infinity` to disable it.
+ * A limit must be a non-negative safe integer, `null` or `Infinity`: anything else
+ * fails the read with a `TypeError` (the streaming `WorkbookReader`'s
+ * constructor throws it).
+ * Exceeding one fails the read with an `Error` whose `code` is
+ * `'ERR_ZIP_LIMIT_EXCEEDED'`: `xlsx.load`/`read`/`readFile` and the streaming
+ * reader's `parse()` and async iteration reject with it; the streaming
+ * reader's `read()` emits it as an `'error'` event (rejecting only when
+ * nothing listens for `'error'`).
+ * Separately, `xlsx.load`/`read`/`readFile` reject an archive that isn't a
+ * valid zip (a corrupt central directory, records that claim far more data
+ * than the file holds, or deflate data that can't be inflated) with `code`
+ * `'ERR_INVALID_ZIP'`, the underlying error as `cause`; one in a compression
+ * method that can't be read, with `'ERR_UNSUPPORTED_ZIP_COMPRESSION'`. The
+ * streaming reader uses neither code (see its `'error'` event).
+ * The limits are read only from the options object's own properties: limits
+ * inherited from a prototype (e.g. `Object.create({ maxEntries: 1 })`, or
+ * getters on a class) are ignored.
+ */
+export interface ZipReadLimits {
+  /**
+   * Maximum number of entries (files and directories) in the zip archive;
+   * `null` or `Infinity` disables the limit.
+   * @default 10000
+   */
+  maxEntries?: number | null
+  /**
+   * Maximum total uncompressed size, in bytes, of the archive's entries.
+   * Both readers count the bytes entries actually inflate to;
+   * `xlsx.load`/`read`/`readFile` inflate every entry, and also check the
+   * sizes the entries declare before inflating any. The streaming
+   * `WorkbookReader` skips the parts it doesn't read without inflating them,
+   * and counts only their compressed size.
+   * `null` or `Infinity` disables the limit.
+   *
+   * `xlsx.read`/`readFile` first buffer the whole (compressed) input, which
+   * neither limit bounds: cap the input's size yourself.
+   * @default 1073741824 (1 GiB) for `xlsx.load`/`read`/`readFile`;
+   * 4294967296 (4 GiB) for the streaming `WorkbookReader`
+   */
+  maxUncompressedSize?: number | null
+}
+
+export interface XlsxReadOptions extends ZipReadLimits {
   /**
    * The list of XML node names to ignore while parsing an XLSX file
    */
@@ -1717,10 +1753,16 @@ export interface Xlsx {
   ): Promise<Workbook>
 
   /**
-   * load from an array buffer
+   * load from an array buffer, or any view of one (a Node `Buffer`, a
+   * `Uint8Array`, a `DataView`, ...). Don't modify `buffer` until the
+   * returned promise settles: parts stored uncompressed are read from it as
+   * they are.
    * @param buffer
    */
-  load(buffer: Buffer, options?: Partial<XlsxReadOptions>): Promise<Workbook>
+  load(
+    buffer: Buffer | ArrayBuffer | ArrayBufferView,
+    options?: Partial<XlsxReadOptions>,
+  ): Promise<Workbook>
 
   /**
    * write to a buffer
@@ -2315,7 +2357,7 @@ export namespace stream {
       addWorkbook(): Promise<void>
     }
 
-    interface WorkbookStreamReaderOptions {
+    interface WorkbookStreamReaderOptions extends ZipReadLimits {
       /**
        * @default 'emit'
        */
@@ -2325,6 +2367,8 @@ export namespace stream {
        */
       sharedStrings?: 'cache' | 'emit' | 'ignore'
       /**
+       * 'cache' only keeps each linked cell's relationship id, without the
+       * target, on the worksheet's `hyperlinks`: it doesn't change the cells.
        * @default 'ignore'
        */
       hyperlinks?: 'cache' | 'emit' | 'ignore'
@@ -2338,31 +2382,169 @@ export namespace stream {
       entries?: 'emit' | 'ignore'
     }
 
-    class WorkbookReader extends Workbook {
+    /**
+     * Reads a workbook as a stream. read() reports through events
+     * ('worksheet', 'shared-strings', 'hyperlinks', 'error', 'end',
+     * 'finished'); parse() and async iteration yield instead. With
+     * `entries: 'emit'`, 'entry' events are emitted whichever way it is read.
+     * It is not a Workbook.
+     */
+    class WorkbookReader extends EventEmitter {
       constructor(
-        input: string | import('stream').Stream,
-        options: Partial<WorkbookStreamReaderOptions>,
+        input?: string | import('stream').Stream | null,
+        options?: Partial<WorkbookStreamReaderOptions> | null,
       )
-      read(): Promise<void>
+      /**
+       * The options a read() or parse() given none uses. Zip limits set here
+       * apply too, over the constructor's, up to and including the next call
+       * given options other than limits, which replaces these options.
+       */
+      options: Partial<WorkbookStreamReaderOptions>
+      /** What the last read learnt of the workbook (xl/workbook.xml) */
+      model: Partial<Omit<WorkbookModel, 'sheets'>> & {
+        /** The sheets xl/workbook.xml lists (not their contents) */
+        sheets?: Array<{
+          id: number
+          name: string
+          rId: string
+          state?: WorksheetState
+        }>
+      }
+      /**
+       * The workbook properties (workbookPr) of the last read, under `model`
+       * (also at `model.properties` of the reader)
+       */
+      properties: { model?: Partial<WorkbookProperties> }
+      /**
+       * `input` replaces the constructor's. `options` that set only zip limits
+       * apply those limits to this call. Any other `options` replace the
+       * reader's options entirely: pass every option you need, as those left
+       * out are unset rather than defaulted. Either way, a limit `options` sets
+       * applies to this call only; otherwise one set on the reader's `options`,
+       * then the constructor's, applies.
+       *
+       * A stream given as `input` is yours to close after an error or an early
+       * stop. After a complete read it runs on to its end, discarding what
+       * follows the archive; a duplex stream that isn't a `Transform` (a
+       * socket) is left paused there instead.
+       */
+      read(
+        input?: string | import('stream').Stream | null,
+        options?: Partial<WorkbookStreamReaderOptions> | null,
+      ): Promise<void>
       [Symbol.asyncIterator](): AsyncGenerator<WorksheetReader>
-      parse(): AsyncIterator<any>
+      /** Takes `input` and `options` as read() does. */
+      parse(
+        input?: string | import('stream').Stream | null,
+        options?: Partial<WorkbookStreamReaderOptions> | null,
+      ): AsyncGenerator<any>
+      /**
+       * read() doesn't wait for an async listener (nor for one on
+       * 'hyperlinks'): attach the worksheet's own listeners before awaiting a
+       * timer or I/O, or the events that come before are lost.
+       */
+      on(
+        event: 'worksheet',
+        listener: (worksheet: WorksheetReader) => void,
+      ): this
+      on(
+        event: 'hyperlinks',
+        listener: (hyperlinks: HyperlinkReader) => void,
+      ): this
+      on(
+        event: 'shared-strings',
+        listener: (sharedString: { index: number; text: any }) => void,
+      ): this
+      on(
+        event: 'entry',
+        listener: (entry: { type: string; id?: string }) => void,
+      ): this
+      /**
+       * A zip limit error has the `code` `'ERR_ZIP_LIMIT_EXCEEDED'`. Other
+       * archive errors have none of `xlsx.load`'s codes: a file that isn't a
+       * zip, is empty or is cut off fails without a `code`, and data that
+       * can't be inflated fails with zlib's own (e.g. `'Z_DATA_ERROR'`).
+       */
+      on(
+        event: 'error',
+        listener: (error: Error & { code?: string }) => void,
+      ): this
+      on(event: 'end' | 'finished', listener: () => void): this
+      on(event: string | symbol, listener: (...args: any[]) => void): this
     }
 
-    interface WorksheetReaderOptions {
-      workbook: Workbook
-      id: number
-      entry: import('stream').Stream
-      options: WorkbookStreamReaderOptions
-    }
-
-    class WorksheetReader {
-      constructor(options: WorksheetReaderOptions)
+    /**
+     * A streamed worksheet. Read it once, before the workbook reader moves on
+     * or you leave its loop: either read() it, which emits 'row' events (and,
+     * with `hyperlinks: 'emit'`, a 'hyperlink' event for each hyperlinked
+     * cell) then 'finished', or 'error' to its listeners if it fails (as it
+     * does once the worksheet was iterated, even partly), or iterate it. A
+     * worksheet handed out by the workbook reader's read() is read by it:
+     * listen for its 'row' events; iterating it throws. (Not exported: the
+     * workbook reader hands them out.)
+     */
+    interface WorksheetReader extends EventEmitter {
+      id: number | string
+      name: string
+      state?: string
       read(): Promise<void>
       [Symbol.asyncIterator](): AsyncGenerator<Row>
-      parse(): AsyncIterator<Array<any>>
-      dimensions(): number
-      columns(): number
-      getColumn(c: number): Column
+      parse(): AsyncGenerator<Array<any>>
+      readonly dimensions: Range
+      /**
+       * The columns the sheet defines, up to column 16384, and those the cells
+       * read so far reach. null until the first row arrives (or, without rows,
+       * the read ends), and for a sheet with neither. Their `width` is the
+       * file's, undefined for a column the sheet doesn't define; `hidden`,
+       * `outlineLevel` and `style` are not read. The reader keeps no rows, so
+       * what needs them throws: `values`, `eachCell()`, `addPageBreak()`, and
+       * setting `header`, `values` or part of the style (such as `font`).
+       */
+      readonly columns: Column[] | null
+      /**
+       * The hyperlinked cells by `ref`, kept with `hyperlinks: 'cache'` only.
+       * Complete once the worksheet has been read to its end: the links follow
+       * the rows in the file. `rId` is undefined for a link within the
+       * workbook.
+       */
+      readonly hyperlinks?: { [ref: string]: { ref: string; rId?: string } }
+      /**
+       * The column with this number, letter or `key` (one you set); see
+       * `columns`. Get it once the first row has arrived: one got before then
+       * never gets the file's width.
+       */
+      getColumn(c: number | string): Column
+      on(event: 'row', listener: (row: Row) => void): this
+      on(
+        event: 'hyperlink',
+        /** `rId` is undefined for a link within the workbook */
+        listener: (hyperlink: { ref: string; rId?: string }) => void,
+      ): this
+      on(event: string | symbol, listener: (...args: any[]) => void): this
+    }
+
+    interface StreamedHyperlink {
+      type: RelationshipType
+      rId: string
+      target: string
+      targetMode?: string
+    }
+
+    /**
+     * A worksheet's hyperlinks, handed out with `hyperlinks: 'emit'`. read()
+     * emits a 'hyperlink' event for each, then 'finished'. The workbook
+     * reader reads them before moving on, so listen for 'hyperlink' in its
+     * 'hyperlinks' handler; a later read() shares that read, or fails if you
+     * left the loop at it. (Not exported: the workbook reader hands them out.)
+     */
+    interface HyperlinkReader extends EventEmitter {
+      id: number | string
+      read(): Promise<void>
+      on(
+        event: 'hyperlink',
+        listener: (hyperlink: StreamedHyperlink) => void,
+      ): this
+      on(event: string | symbol, listener: (...args: any[]) => void): this
     }
   }
 }

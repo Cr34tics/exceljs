@@ -6,7 +6,8 @@ exists to retire abandoned deps (jszip→fflate, archiver@8, unzipper@0.12) and 
 Node **>=22.12.0** is a hard floor (`excel.js` throws below it).
 **README.md is largely still upstream's** — its **Installation**, **Project status**, and
 **Contributions** sections have been rewritten to be fork-accurate (GitHub Packages auth, scoped
-`@cr34tics/exceljs` imports, maintenance-fork policy), but the rest (API examples, feature list,
+`@cr34tics/exceljs` imports, maintenance-fork policy), as have **Zip bomb limits** and **Streaming
+XLSX Reader** (update them with the readers' behavior), but the rest (API examples, feature list,
 `README_zh.md` translation) is upstream and not verified for this fork.
 
 ## Commands

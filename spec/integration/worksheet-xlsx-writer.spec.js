@@ -1,3 +1,7 @@
+const { PassThrough } = require('stream')
+const consumers = require('stream/consumers')
+const { unzipSync } = require('fflate')
+
 const testutils = require('../utils/index')
 
 const ExcelJS = verquire('exceljs')
@@ -62,6 +66,41 @@ describe('WorksheetWriter', () => {
 
       expect(ws.getCell('C2').value.formula).to.equal('D1')
       expect(ws.getCell('C2').value.result).to.equal(now)
+    })
+
+    it('stores the tips of hyperlinks', async () => {
+      const stream = new PassThrough()
+      const written = consumers.buffer(stream)
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+      const value = {
+        text: 'www.google.com',
+        hyperlink: 'http://www.google.com',
+        tooltip: 'Search the web\nwith Google',
+      }
+      wb.addWorksheet('blort').getCell('A1').value = value
+      await wb.commit()
+
+      const loaded = new ExcelJS.Workbook()
+      await loaded.xlsx.load(await written)
+      expect(loaded.getWorksheet('blort').getCell('A1').value).to.deep.equal(
+        value,
+      )
+    })
+
+    it('stores links to a cell as links, without a location', async () => {
+      const stream = new PassThrough()
+      const written = consumers.buffer(stream)
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ stream })
+      wb.addWorksheet('blort').getCell('A1').value = {
+        text: 'B2',
+        hyperlink: '#blort!B2',
+      }
+      await wb.commit()
+
+      const files = unzipSync(new Uint8Array(await written))
+      expect(
+        Buffer.from(files['xl/worksheets/sheet1.xml']).toString(),
+      ).to.include('<hyperlink ref="A1" r:id="rId1"/>')
     })
 
     it('stores shared string values properly', () => {

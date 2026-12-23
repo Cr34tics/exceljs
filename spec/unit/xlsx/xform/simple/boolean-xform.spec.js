@@ -24,6 +24,24 @@ const expectations = [
     xml: '',
     tests: ['render', 'renderIn'],
   },
+  ...['0', 'false'].map((value) => ({
+    title: `val="${value}"`,
+    create() {
+      return new BooleanXform({ tag: 'boolean', attr: 'val' })
+    },
+    xml: `<boolean val="${value}"/>`,
+    parsedModel: false,
+    tests: ['parse'],
+  })),
+  {
+    title: 'val="1"',
+    create() {
+      return new BooleanXform({ tag: 'boolean', attr: 'val' })
+    },
+    xml: '<boolean val="1"/>',
+    parsedModel: true,
+    tests: ['parse'],
+  },
   {
     title: 'undefined',
     create() {
