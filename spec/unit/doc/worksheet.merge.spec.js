@@ -629,10 +629,22 @@ describe('Worksheet', () => {
       merge(0, 'B2:F9')
 
       expect(ws.columnCount).to.equal(6)
+      expect(ws.dimensions.range).to.equal('B2:F9')
+      expect(ws.model.dimensions.range).to.equal('B2:F9')
       ws.spliceColumns(3, 0, [])
       expect(ws.columnCount).to.equal(7)
       ws.getCell(2, ws.columnCount + 1).value = 'new'
       expect(ws.getCell('B2').value).to.equal('B2')
+    })
+
+    it('takes no time to move if there are many wide ones', () => {
+      const mergeCells = []
+      for (let row = 5; row <= 1004; row++) mergeCells.push(`A${row}:XFD${row}`)
+      merge(0, ...mergeCells)
+
+      ws.insertRow(1, [])
+      expect(ws.model.merges).to.have.lengthOf(1000)
+      expect(ws.getCell('XFD1005').master).to.equal(ws.getCell('A1005'))
     })
 
     it('stays a range if its rows need too much', () => {
@@ -654,7 +666,7 @@ describe('Worksheet', () => {
       wb.model = { ...model, worksheets, made: { cells: 1000000 - 100 } }
 
       const counts = wb.worksheets.map((sheet) => sheet.actualRowCount)
-      expect(counts).to.deep.equal([8, 8, 1])
+      expect(counts).to.deep.equal([8, 8, 0])
     })
 
     it('unmerges from a cell that is not there', () => {

@@ -944,5 +944,24 @@ describe('Worksheet', () => {
       expect(ws.getSheetValues()[1048000]).to.deep.equal([, 1048000])
       expect(ws.getColumn(1).values[1048000]).to.equal(1048000)
     })
+
+    it('moves and copies rows without the cells that are not there', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      for (let row = 1; row <= 100; row++) {
+        ws.getCell(row, 16384).value = row
+        ws.getCell(row, 3).numFmt = '0.00'
+      }
+
+      ws.insertRow(1, [])
+      ws.spliceRows(3, 1)
+      ws.duplicateRow(100, 100, true)
+
+      expect(ws.rowCount).to.equal(200)
+      ;[2, 100, 200].forEach((row) => {
+        expect(ws.getCell(row, 16384).value).to.equal(row === 2 ? 1 : 100)
+        expect(ws.getCell(row, 3).numFmt).to.equal('0.00')
+        expect(ws.findCell(row, 2)).to.be.undefined()
+      })
+    })
   })
 })
