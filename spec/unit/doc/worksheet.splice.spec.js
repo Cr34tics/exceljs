@@ -253,6 +253,11 @@ describe('Worksheet', () => {
         'out of bounds',
       )
       expect(columnA()).to.deep.equal([1, 2, 3, 4, 5])
+
+      // JSON has no text for a BigInt
+      expect(() => ws.insertRow(1, ['x', 1n])).to.throw('BigInt')
+      expect(() => ws.spliceColumns(1, 0, ['x', 1n])).to.throw('BigInt')
+      expect(columnA()).to.deep.equal([1, 2, 3, 4, 5])
     })
 
     it('works without columns', () => {

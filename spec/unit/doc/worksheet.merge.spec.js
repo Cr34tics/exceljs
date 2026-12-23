@@ -583,6 +583,18 @@ describe('Worksheet', () => {
       expect(ws.getCell('C3').value).to.equal('B2')
     })
 
+    it('leaves the small merges in place if a splice fails', () => {
+      ws.getCell('E5').value = 'E5'
+      ws.mergeCells('E5:F6')
+      expect(() => ws.insertRow(4, [1n])).to.throw('BigInt')
+      expect(() => ws.spliceColumns(4, 0, [1n])).to.throw('BigInt')
+
+      expect(ws.model.merges).to.have.members(['B2:C1048576', 'E5:F6'])
+      expect(ws.getCell('F6').value).to.equal('E5')
+      expect(ws.getCell('E7').value).to.equal(null)
+      expect(ws.getCell('G5').value).to.equal(null)
+    })
+
     it('keeps its value if it has whole columns', () => {
       ws.mergeCellsWithoutStyle('F1:G1048576')
       ws.getCell('F1').value = 'F1'
