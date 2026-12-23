@@ -12,6 +12,9 @@ describe('shared-formula', () => {
       { args: ['$A1+A1', 'A2', 'B2'], result: '$A1+B1' },
       { args: ['A$1+A1', 'A2', 'A3'], result: 'A$1+A2' },
       { args: ['A$1+A1', 'A2', 'B2'], result: 'B$1+B1' },
+      { args: ['Q1!A1-A1', 'A2', 'A3'], result: 'Q1!A2-A2' },
+      // a sheet name with a dash has quotes, so this dash is a minus
+      { args: ['A1-Sheet2!A1', 'A2', 'A3'], result: 'A2-Sheet2!A2' },
       { args: ['"A1"&A1', 'A2', 'A3'], result: '"A1"&A2' },
       { args: ['"a ""A1"" b"&A1', 'A2', 'A3'], result: '"a ""A1"" b"&A2' },
       { args: ["'Q1 it''s Q2'!A1", 'A2', 'A3'], result: "'Q1 it''s Q2'!A2" },
