@@ -567,7 +567,7 @@ export interface Cell extends Style, Address {
   addMergeRef(): void
   releaseMergeRef(): void
   merge(master: Cell, ignoreStyle?: boolean): void
-  unmerge(): void
+  unmerge(ignoreStyle?: boolean): void
   isMergedTo(master: Cell): boolean
   toString(): string
 }
@@ -1074,6 +1074,23 @@ export interface Range extends Location {
       col: number
     }>,
   ): boolean
+
+  // more than 100,000 cells
+  readonly isBig: boolean
+
+  readonly isWholeRows: boolean
+
+  // what is left without a cell or range
+  without(
+    hole: { sheetName?: string } & (
+      | { row: number; col: number }
+      | { top: number; left: number; bottom: number; right: number }
+    ),
+  ): Range[]
+
+  // what is left, in its new place, after rows or columns have been spliced
+  spliceRows(start: number, numDelete: number, numInsert: number): Range[]
+  spliceColumns(start: number, numDelete: number, numInsert: number): Range[]
 }
 
 export interface RowBreak {
@@ -1103,6 +1120,8 @@ export interface WorksheetModel {
   autoFilter: AutoFilter
   media: Media[]
   merges: Range['range'][]
+  // the merges that can have cells that are not in the rows, if there are any
+  bigMerges?: Range['range'][]
 }
 export type WorksheetState = 'visible' | 'hidden' | 'veryHidden'
 
@@ -1895,6 +1914,11 @@ export interface Location {
 }
 
 export interface CellMatrix {
+  // whole rows, ranges of more than 100,000 cells, and those in a file or a model
+  // that bring the ranges of the whole workbook to more than about 1,000,000, also
+  // what is left of them after a removal or a splice. Their cells have no objects:
+  // findCellAt(), forEach() and map() leave them out.
+  bigRanges: Set<Range>
   addCell(addressStr: string): void
   getCell(addressStr: string): Cell
   findCell(addressStr: string): Cell | undefined
@@ -1936,6 +1960,7 @@ export interface DefinedNames {
   removeEx(location: string | Location, name: string): void
   removeAllNames(location: string | Location): void
 
+  // leaves out the cells of CellMatrix.bigRanges, see getRanges()
   forEach(callback: (name: string, cell: Cell) => void): void
 
   // get all the names of a cell

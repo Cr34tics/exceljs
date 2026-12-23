@@ -995,6 +995,18 @@ describe('Worksheet', () => {
       }).to.throw(Error)
     })
 
+    it('are saved where they are after a row is inserted', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('blort')
+      ws.mergeCells('B2:C3')
+      ws.insertRow(1, ['new'])
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(await wb.xlsx.writeBuffer())
+      const { merges } = wb2.getWorksheet('blort').model
+      expect(merges).to.deep.equal(['B3:C4'])
+    })
+
     it('merges and unmerges', () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('blort')

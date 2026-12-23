@@ -84,5 +84,10 @@ describe('utils', () => {
 
       expect(dateConverted).to.deep.equal(myDate)
     })
+    it('keeps a number that is too large for a date', () => {
+      expect(utils.excelToDate(100025569)).to.be.a('date')
+      expect(utils.excelToDate(100025570)).to.equal(100025570)
+      expect(utils.excelToDate(-1e10, true)).to.equal(-1e10)
+    })
   })
 })

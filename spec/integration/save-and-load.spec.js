@@ -188,9 +188,18 @@ describe('Saving and loading', () => {
     it('renames the totals before commit() too', () => {
       const table = addTable(ws, 'A1')
       table.getColumn(1).style = { font: { bold: true } }
+      table.addRow([3, 4])
       table.name = 'new'
 
       expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,new[b])')
+    })
+
+    it('adds no cell for a total that is gone', () => {
+      const table = addTable(ws, 'A1')
+      ws.spliceRows(3, 1)
+      table.name = 'new'
+
+      expect(ws.rowCount).to.equal(2)
     })
 
     it('takes a new style of a column in a table from a file', async () => {
@@ -322,6 +331,10 @@ describe('Saving and loading', () => {
     it('splices a sheet without columns', () => {
       ws.spliceColumns(1, 1)
       expect(ws.columnCount).to.equal(0)
+      ws.spliceColumns(2, 3, [])
+      expect(ws.columns).to.have.length(2)
+      ws.spliceColumns(undefined, 2, [])
+      expect(ws.columns).to.have.length(2)
     })
 
     it('inserts a column that is longer than the sheet', () => {
@@ -343,30 +356,16 @@ describe('Saving and loading', () => {
       ws.addRows([[1], [2], [3], [4], [5], [6]])
     })
 
-    ;[
-      ['2', 1],
-      [2, '1'],
-      [undefined, 1],
-      [0, 9],
-    ].forEach(([start, count]) => {
-      const args = `${JSON.stringify(start)}, ${JSON.stringify(count)}`
-      it(`keeps the rows, columns and cells after a splice(${args})`, () => {
-        ws.spliceRows(start, count)
-        expect(values()).to.deep.equal([1, 2, 3, 4, 5, 6])
+    it('keeps the rows, columns and cells after a splice without a start', () => {
+      ws.spliceRows(undefined, 1)
+      expect(values()).to.deep.equal([1, 2, 3, 4, 5, 6])
 
-        // (these two do remove one with a count of '1', and any with a start of 0)
-        if (typeof count === 'string' || start === 0) return
-        const row = ws.addRow([1, 2, 3])
-        row.splice(start, count)
-        expect(row.values).to.deep.equal([, 1, 2, 3])
-        ws.columns = [{ width: 1 }, { width: 2 }, { width: 3 }]
-        try {
-          ws.spliceColumns(start, count)
-        } catch (error) {
-          expect(error.message).to.contain('Out of bounds')
-        }
-        expect(ws.columns.map(({ width }) => width)).to.deep.equal([1, 2, 3])
-      })
+      const row = ws.addRow([1, 2, 3])
+      row.splice(undefined, 1)
+      expect(row.values).to.deep.equal([, 1, 2, 3])
+      ws.columns = [{ width: 1 }, { width: 2 }, { width: 3 }]
+      ws.spliceColumns(undefined, 1)
+      expect(ws.columns.map(({ width }) => width)).to.deep.equal([1, 2, 3])
     })
 
     ;[
@@ -679,6 +678,7 @@ describe('Saving and loading', () => {
       ['date', '$B$1', '$B$1'],
       ['date', 'TODAY()-7', 'TODAY()-7'],
       ['date', '45000-7', '45000-7'],
+      ['date', '7', new Date(Date.UTC(1900, 0, 6))],
       ['date', '5-B1', '5-B1'],
       ['date', '100-50', '100-50'],
       ['date', 'Start Finish', 'Start Finish'],
@@ -825,6 +825,14 @@ describe('Saving and loading', () => {
           [false, 0, false],
         ])
         expect(rows[1].model.collapsed).to.equal(true)
+      })
+
+      // a file can leave out how many levels it has
+      const others = await read(wb, (xml) =>
+        xml.replace(/<sheetFormatPr[^>]*>/, ''),
+      )
+      others.forEach((rows) => {
+        expect(rows[1].model.outlineLevel).to.equal(2)
       })
     })
 
@@ -973,6 +981,69 @@ describe('Saving and loading', () => {
       expect(copy.getCell('C1').type).to.equal(ExcelJS.ValueType.RichText)
     })
 
+    it('makes a copy that saves the same merges and validations', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.mergeCells('B2:C5')
+      ws.spliceRows(4, 0, ['A4', 'B4'], ['A5'])
+      ws.dataValidations.add('F1:F200000', {
+        type: 'custom',
+        formulae: ['A1>0'],
+      })
+      ws.dataValidations.add('F9:G150000', { type: 'whole', formulae: [1, 2] })
+      ws.dataValidations.remove('F5')
+      const copy = wb.addWorksheet('copy')
+      copy.model = Object.assign(ws.model, { name: 'copy' })
+      const wb2 = new ExcelJS.Workbook()
+      wb2.model = wb.model
+
+      const part = await partsOf(wb)
+      const part2 = await partsOf(wb2)
+      const pick = (xml) =>
+        xml.match(/<mergeCells.*<\/mergeCells>|<dataVal.*<\/dataValidations>/g)
+      const saved = pick(part('xl/worksheets/sheet1.xml'))
+      expect(saved).to.have.lengthOf(2)
+      expect(saved[0]).to.contain('ref="B2:C3"')
+      expect(saved[1]).to.contain('<formula1>A6&gt;0</formula1>')
+      ;[part, part2].forEach((get) => {
+        expect(pick(get('xl/worksheets/sheet2.xml'))).to.deep.equal(saved)
+      })
+      expect(copy.getCell('B4').value).to.equal('B4')
+
+      // the later one wins in both
+      ;[ws, copy].forEach(({ dataValidations }) => {
+        expect(dataValidations.find('F9').type).to.equal('whole')
+      })
+      copy.dataValidations.remove('F20')
+      expect(ws.dataValidations.find('F20').type).to.equal('whole')
+    })
+
+    it('makes a copy with a value that a row has inside a merge', () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.mergeCellsWithoutStyle('A1:A200000')
+      ws.spliceRows(4, 0, ['A4'])
+      const copy = wb.addWorksheet('copy')
+      copy.model = Object.assign(ws.model, { name: 'copy' })
+
+      expect(copy.getCell('A4').value).to.equal('A4')
+      expect(copy.model.merges).to.deep.equal(['A1:A200001'])
+    })
+
+    it('replaces the merges of a sheet', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.mergeCellsWithoutStyle('A1:A200000')
+      ws.mergeCells('C1:D2')
+      const { model } = ws
+      ws.unMergeCells('A1:D2')
+      ws.mergeCells('A2:D3')
+      ws.model = model
+
+      expect(ws.model.merges).to.have.members(['A1:A200000', 'C1:D2'])
+      expect(ws.getCell('A2').master.address).to.equal('A1')
+      expect(ws.getCell('B3').isMerged).to.be.false()
+    })
+
     it('makes a copy of a workbook that leaves the workbook alone', () => {
       const wb = new ExcelJS.Workbook()
       wb.views = [{ activeTab: 0 }]
@@ -1086,8 +1157,8 @@ describe('Saving and loading', () => {
       ['$A$1:$A$3', 'A1:A3'],
       ['A3:A1', 'A1:A3'],
       ['a1:a3', 'A1:A3'],
-      ['A:A', 'A:A'],
-      ['1:3', '1:3'],
+      ['A:A', 'A1:A1048576'],
+      ['1:3', 'A1:XFD3'],
     ].forEach(([address, sqref]) => {
       it(`saves one that is added at ${address}`, async () => {
         const wb = new ExcelJS.Workbook()
@@ -1096,6 +1167,23 @@ describe('Saving and loading', () => {
 
         expect(await validationsOf(wb)).to.contain(`sqref="${sqref}"`)
       })
+    })
+
+    it('keeps cells with other dates from another context apart', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      const addresses = ['A1', 'A2']
+      const dates = addresses.map((address, i) => {
+        const date = new Date(Date.UTC(2026, 11, 22 + i))
+        const formulae = [vm.runInNewContext(`new Date(${date.getTime()})`)]
+        ws.dataValidations.add(address, { type: 'date', formulae })
+        return date
+      })
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+
+      expect(
+        addresses.map((a) => ws2.dataValidations.find(a).formulae[0]),
+      ).to.deep.equal(dates)
     })
 
     ;[true, false].forEach((date1904) => {

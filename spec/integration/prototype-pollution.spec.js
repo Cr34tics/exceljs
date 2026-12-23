@@ -137,15 +137,10 @@ describe('names that every object inherits', () => {
     it(`does not take ${name} for a column to splice`, () => {
       const ws = new ExcelJS.Workbook().addWorksheet('sheet')
       ws.columns = [{ key: 'a' }]
-      let error
-      try {
-        ws.spliceColumns(name, 1)
-      } catch (e) {
-        error = e
-      }
+      ws.spliceColumns(name, 1)
 
       expect(takeAddedKeys()).to.deep.equal([])
-      expect(error.message).to.contain('Out of bounds')
+      expect(ws.columns.map(({ key }) => key)).to.deep.equal(['a'])
     })
 
     it(`finds no column or table ${name}`, () => {
@@ -301,6 +296,16 @@ describe('names that every object inherits', () => {
 
       expect(takeAddedKeys()).to.deep.equal([])
       expect(error.message).to.contain('Shared Formula master must exist')
+    })
+
+    it(`does not take ${name} for the master of a merged cell`, () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.mergeCells('A1:B1')
+      const { model } = ws
+      model.rows[0].cells[1].master = name
+      expect(() => {
+        ws.model = model
+      }).to.not.throw()
     })
 
     it(`does not take ${name} for the master when streaming`, () => {

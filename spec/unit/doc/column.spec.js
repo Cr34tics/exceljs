@@ -79,6 +79,16 @@ describe('Column', () => {
     expect(model[1].collapsed).to.equal(true)
   })
 
+  it('ends at the last column', () => {
+    const count = (min) => {
+      const cols = [{ min, max: 2000000000, width: 5 }]
+      return Column.fromModel(createSheetMock(), cols).length
+    }
+
+    expect(count(1)).to.equal(16384)
+    expect(count(1999999999)).to.equal(16384)
+  })
+
   it('gets column values', () => {
     const sheet = createSheetMock()
     sheet.getCell(1, 1).value = 'a'

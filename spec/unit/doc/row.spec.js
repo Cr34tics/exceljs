@@ -193,6 +193,16 @@ describe('Row', () => {
       expect(row.getCell(8).value).to.be.null()
     })
 
+    it('remove all up to the end', () => {
+      const sheet = createSheetMock()
+      const row = sheet.getRow(1)
+      row.values = [1, 2, 3, 4]
+      row.splice(3, Infinity)
+      expect(row.values).to.deep.equal([, 1, 2])
+      row.splice(2, Infinity, 'two')
+      expect(row.values).to.deep.equal([, 1, 'two'])
+    })
+
     it('remove and insert fewer', () => {
       const sheet = createSheetMock()
       const row = sheet.getRow(1)
@@ -250,6 +260,16 @@ describe('Row', () => {
     expect(count).to.equal(7)
   })
 
+  it('iterates over a cell that is added next to the current one', () => {
+    const row = createSheetMock().getRow(1)
+    row.values = ['a', undefined, undefined, 'd']
+    row.eachCell((cell, colNumber) => {
+      const next = row.getCell(colNumber + 1)
+      if (!next.value) next.value = cell.value
+    })
+    expect(row.values).to.deep.equal([, 'a', 'a', 'a', 'd', 'd'])
+  })
+
   it('builds a model', () => {
     const sheet = createSheetMock()
     const row1 = sheet.getRow(1)
@@ -292,6 +312,17 @@ describe('Row', () => {
 
     const row2 = sheet.getRow(2)
     expect(row2.model).to.be.null()
+
+    // properties that a row can have without cells
+    ;[
+      ['hidden', true],
+      ['outlineLevel', 1],
+      ['font', { bold: true }],
+    ].forEach(([name, value], index) => {
+      const row = sheet.getRow(4 + index)
+      row[name] = value
+      expect(row.model).to.deep.include({ number: 4 + index, cells: [] })
+    })
 
     const row3 = sheet.getRow(3)
     row3.getCell(1).value = 5

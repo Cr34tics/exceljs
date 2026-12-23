@@ -120,5 +120,37 @@ describe('WorkbookXform', () => {
     expect(() => reconcile('rId2')).to.not.throw()
   })
 
+  it('is not slow with many print areas, views and sheets', function () {
+    this.timeout(4000)
+    const areas = (n) => ({
+      name: '_xlnm.Print_Area',
+      localSheetId: 0,
+      ranges: Array(n).fill('S!$A$1:$B$2'),
+    })
+    const worksheet = {}
+    const views = Array.from({ length: 50000 }, () => ({
+      firstSheet: 1,
+      activeTab: 3000,
+    }))
+    new WorkbookXform().reconcile({
+      workbookRels: [
+        { Id: 'rId1', Target: 'worksheets/sheet1.xml' },
+        { Id: 'rId2', Target: 'chartsheets/sheet1.xml' },
+      ],
+      sheets: [
+        ...Array(2999).fill({ id: 1, name: 'S', rId: 'rId1' }),
+        { id: 2, name: 'chart', rId: 'rId2' },
+        { id: 1, name: 'S', rId: 'rId1' },
+      ],
+      worksheetHash: { 'xl/worksheets/sheet1.xml': worksheet },
+      media: [],
+      views,
+      definedNames: [areas(100000), ...Array(10000).fill(areas(1))],
+    })
+    expect(worksheet.pageSetup.printArea).to.have.lengthOf(110000 * 7 - 2)
+    // the chart sheet doesn't count
+    expect(views[49999]).to.deep.equal({ firstSheet: 1, activeTab: 2999 })
+  })
+
   testXformHelper(expectations)
 })
