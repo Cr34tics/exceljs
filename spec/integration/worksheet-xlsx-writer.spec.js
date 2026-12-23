@@ -450,6 +450,16 @@ describe('WorksheetWriter', () => {
     })
   })
 
+  it('creates rows far apart below many others in no time', () => {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const ws = wb.addWorksheet('blort')
+    for (let row = 1; row <= 60000; row++) ws.getRow(row)
+    for (let row = 120000; row <= 1048000; row += 2000) ws.getRow(row)
+
+    expect(ws.lastRow.number).to.equal(1048000)
+    expect(ws.addRow([1]).number).to.equal(1048001)
+  })
+
   describe('Merge Cells', () => {
     it('references the same top-left value', () => {
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter()

@@ -289,6 +289,14 @@ describe('Worksheet', () => {
     expect(ws.model.merges).to.have.lengthOf(200)
   })
 
+  it('is not slow with many merges in a model', () => {
+    const ws = new Excel.Workbook().addWorksheet('blort')
+    const mergeCells = []
+    for (let row = 1; row <= 10000; row++) mergeCells.push(`A${row}:B${row}`)
+    ws.model = { ...ws.model, mergeCells }
+    expect(ws.model.merges).to.deep.equal(mergeCells)
+  })
+
   // its cells are not created, but they act as if they were there
   describe('Merge of more than 100,000 cells', () => {
     let ws
@@ -377,6 +385,34 @@ describe('Worksheet', () => {
 
       expect(ws.model.merges).to.deep.equal(mergeCells)
       expect(ws.getCell('E100001').type).to.equal(Excel.ValueType.Merge)
+    })
+
+    it('takes no time for many rows inside', function () {
+      this.timeout(4000)
+      const mergeCells = []
+      for (let i = 1; i <= 1000; i++) {
+        mergeCells.push(new Dimensions(1, i, 1048576, i).range)
+      }
+      const rows = Array.from(Array(400000).keys(), (i) => ({
+        number: i + 1,
+        cells: [],
+      }))
+      rows[399999].cells.push({ address: 'ALL400000', type: 2, value: 1 })
+      ws.model = { ...ws.model, rows, mergeCells }
+
+      expect(ws.model.merges).to.deep.equal(mergeCells)
+      expect(ws.getCell('ALL400000').type).to.equal(Excel.ValueType.Merge)
+    })
+
+    it('knows where the small merges are that have moved before', () => {
+      ws = new Excel.Workbook().addWorksheet('blort')
+      ws.mergeCells('B2:C4')
+      ws.insertRow(1, [])
+      ws.mergeCells('H1:I1048576')
+      expect(ws.model.merges).to.deep.equal(['B3:C5', 'H1:I1048576'])
+      ws.insertRow(1, [])
+      expect(ws.model.merges).to.deep.equal(['B4:C6', 'H2:I1048576'])
+      ws.mergeCells('B2:C2')
     })
 
     it('unmerges from a cell that is not there', () => {
@@ -589,6 +625,16 @@ describe('Worksheet', () => {
       expect(ws.addRow(['a']).number).to.equal(9)
     })
 
+    it('has its last column', () => {
+      merge(0, 'B2:F9')
+
+      expect(ws.columnCount).to.equal(6)
+      ws.spliceColumns(3, 0, [])
+      expect(ws.columnCount).to.equal(7)
+      ws.getCell(2, ws.columnCount + 1).value = 'new'
+      expect(ws.getCell('B2').value).to.equal('B2')
+    })
+
     it('stays a range if its rows need too much', () => {
       // 50,000 cells, but each row has 1,022 empty places before its cell
       ws.model = { ...ws.model, mergeCells: ['AMI1:AMI50000'] }
@@ -608,7 +654,7 @@ describe('Worksheet', () => {
       wb.model = { ...model, worksheets, made: { cells: 1000000 - 100 } }
 
       const counts = wb.worksheets.map((sheet) => sheet.actualRowCount)
-      expect(counts).to.deep.equal([8, 8, 0])
+      expect(counts).to.deep.equal([8, 8, 1])
     })
 
     it('unmerges from a cell that is not there', () => {
@@ -643,11 +689,13 @@ describe('Worksheet', () => {
     })
 
     it('keeps its value without its first row or column', () => {
+      ws.getCell('B2').note = 'note'
       merge(0, 'B2:C9')
 
       ws.spliceRows(2, 1)
       expect(ws.model.merges).to.deep.equal(['B2:C8'])
       expect(ws.getCell('C8').value).to.equal('B2')
+      expect(ws.getCell('B2').note).to.equal('note')
 
       ws.spliceColumns(2, 1)
       expect(ws.model.merges).to.deep.equal(['B2:B8'])
@@ -715,6 +763,27 @@ describe('Worksheet', () => {
       expect(ws.getCell('E6').font).to.deep.equal({ bold: true })
       // new columns in a merge give it no cells
       expect(ws.model.bigMerges).to.include('A6:E6')
+    })
+
+    it('is not merged if two others overlap', () => {
+      const expectError = (left, ...mergeCells) => {
+        expect(() => merge(left, 'B2:C9', ...mergeCells)).to.throw(
+          'Cannot merge already merged cells',
+        )
+        expect(ws.model.merges).to.deep.equal([])
+        expect(ws.model).to.not.have.property('bigMerges')
+      }
+
+      expectError(13, 'E1:F2', 'F2:G3')
+      expectError(0, 'E1:F2', 'E2:G2')
+      expectError(0, 'E4:E9', 'G2:G9', 'D7:H7')
+      expectError(0, 'E4:E9', 'D2:F4')
+      // side by side and below each other
+      merge(0, 'B2:C9', 'E4:E9', 'D4:D5', 'D6:D9', 'F1:F9', 'C10:F10')
+      expect(ws.model.merges).to.have.lengthOf(6)
+      expect(ws.getCell('D4').master).to.equal(ws.getCell('D4'))
+      expect(ws.getCell('D9').master).to.equal(ws.getCell('D6'))
+      expect(ws.getCell('F10').master).to.equal(ws.getCell('C10'))
     })
 
     it('stays a range in a copy of the worksheet', () => {

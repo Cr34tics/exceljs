@@ -111,7 +111,7 @@ The workbook and its components define a simple JavaScript Object model which ca
 }
 ```
 
-A merge of more than 100,000 cells does not create its cells. Only `mergeCells()` still does, to copy the style of the first cell, unless it merges whole columns. A smaller merge in a file does not create them either if it would bring the ranges of the whole workbook to more than about 1,000,000 cells: data validations, merges and defined names, in this order. The rows of a merge or a name, and the columns to its left, count too. A `workbook.model` that you set has the same limit for its merges and names. The rows of the worksheet then have only the cells that are in the file or have been used; the range is in `merges`, and also in `bigMerges`.
+A merge of more than 100,000 cells does not create its cells. Only `mergeCells()` still does, to copy the style of the first cell, unless it merges whole columns. A smaller merge in a file does not create them either if it would bring the ranges of the whole workbook to more than about 1,000,000 cells: data validations, merges and defined names, in this order. The rows of a merge or a name, and all columns up to its right edge, count too. A `workbook.model` that you set has the same limit for its merges and names. The rows of the worksheet then have only the cells that are in the file or have been used; the range is in `merges`, and also in `bigMerges`.
 
 ### Number Cell Model
 
