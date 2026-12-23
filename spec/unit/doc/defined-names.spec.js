@@ -380,6 +380,8 @@ describe('DefinedNames', () => {
     const dn = new DefinedNames()
     dn.add('s!A1:B5', 'n')
     dn.remove('s!$A$1:$B$2', 'n')
+    // these are no cells
+    ;['s!a4', 's!A', 's!4'].forEach((address) => dn.remove(address, 'n'))
 
     expect(dn.getRanges('n').ranges).to.deep.equal(['s!$A$3:$B$5'])
   })

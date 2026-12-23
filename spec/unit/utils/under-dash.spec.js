@@ -24,6 +24,12 @@ describe('under-dash', () => {
     expect(found).to.deep.equal(['first', 5])
     expect(_.eachItem(items, () => 'no')).to.be.false()
 
+    // it doesn't read the keys of a long array for a few empty places
+    const noKeys = new Proxy(items, {
+      ownKeys: () => expect.fail('reads all keys'),
+    })
+    expect(_.eachItem(noKeys, () => true, 600, 999)).to.be.false()
+
     // an item that is added next to the current one has its turn
     let n = 0
     _.eachItem(items, (item, i) => {
