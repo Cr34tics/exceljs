@@ -219,6 +219,13 @@ describe('Worksheet', () => {
       ws.mergeCells('A1:C1')
       ws.getRow(1).splice(2, 2)
       expect(ws.getCell('A1').isMerged).to.be.false()
+
+      // but the first cell of a big merge stays
+      ws.mergeCellsWithoutStyle('F1:F200000')
+      ws.getCell('F2').value = 1
+      ws.getRow(1).splice(6, 1)
+      ws.getCell('F2').value = 2
+      expect(ws.getCell('F1').value).to.equal(2)
     })
 
     it('inserts all values of a column', () => {

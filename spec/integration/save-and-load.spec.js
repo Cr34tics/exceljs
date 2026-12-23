@@ -328,6 +328,19 @@ describe('Saving and loading', () => {
       expect(ws.columns).to.have.length(2)
     })
 
+    it('unmerges the cells below one that is gone', async () => {
+      ws.mergeCells('C1:C2')
+      ws.getCell('D2').value = 'D2'
+      ws.spliceColumns(3, 1)
+      const ws2 = (await saveAndLoad(ws.workbook)).getWorksheet('sheet')
+      expect(ws2.getCell('C2').value).to.equal('D2')
+      expect(ws2.model.merges).to.deep.equal([])
+
+      ws2.mergeCells('C3:D5')
+      ws2.spliceColumns(3, 2)
+      expect(ws2.columnCount).to.equal(0)
+    })
+
     it('splices a sheet without columns', () => {
       ws.spliceColumns(1, 1)
       expect(ws.columnCount).to.equal(0)
