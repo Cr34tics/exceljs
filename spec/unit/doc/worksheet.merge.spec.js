@@ -252,6 +252,40 @@ describe('Worksheet', () => {
       expect(nMergeVals).to.deep.equal(3)
     })
 
+    it('unmerges where a merge was before its rows or columns moved', () => {
+      const moves = [
+        ['B9:D11', (ws) => ws.insertRow(4, ['new'])],
+        ['B10:D12', (ws) => ws.spliceRows(8, 0, ['new'], ['new'])],
+        ['B7:D9', (ws) => ws.spliceRows(4, 1)],
+        ['C8:E10', (ws) => ws.spliceColumns(1, 0, ['new'])],
+        [
+          'B9:D11',
+          (ws) => {
+            // its first cell was at B8, where the last row of this one is now
+            ws.mergeCells('B6:D7')
+            ws.insertRow(1, ['new'])
+            ws.unMergeCells('B6')
+          },
+        ],
+      ]
+      moves.forEach(([moved, move]) => {
+        ;['B8:D10', 'A1:Z100'].forEach((area) => {
+          const ws = new Excel.Workbook().addWorksheet('blort')
+          ws.mergeCells('AB1:AC1')
+          // (without a cell above the first one of the merge)
+          ws.getRow(7).values = ['A7', , , , 'E7']
+          ws.getCell('B8').value = 'B8'
+          ws.mergeCells('B8:D10')
+
+          move(ws)
+          ws.unMergeCells(area)
+          expect(ws.model.merges).to.deep.equal(['AB1:AC1'])
+          ws.mergeCells(moved)
+          expect(ws.model.merges).to.deep.equal(['AB1:AC1', moved])
+        })
+      })
+    })
+
     it('keeps a merge when its rows get new values', () => {
       const ws = new Excel.Workbook().addWorksheet('blort')
       ws.mergeCells('A1:A3')
