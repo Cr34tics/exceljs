@@ -1902,7 +1902,7 @@ export interface CellMatrix {
   // that bring the ranges of the whole workbook to more than about 1,000,000, also
   // what is left of them after a removal or a splice. Their cells have no objects:
   // findCellAt(), forEach() and map() leave them out.
-  bigRanges: Range[]
+  bigRanges: Set<Range>
   addCell(addressStr: string): void
   getCell(addressStr: string): Cell
   findCell(addressStr: string): Cell | undefined

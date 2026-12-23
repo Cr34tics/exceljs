@@ -472,5 +472,17 @@ describe('DefinedNames', () => {
     expect(dn.model).to.deep.equal([
       { name: 'n', ranges: ['s!$A$1:$B$40000', 's!$D$1:$D$20000'] },
     ])
+
+    // and each cell can lose it or get it
+    for (let row = 1; row <= 10000; row++) {
+      dn.remove(`s!$B$${row}`, 'n')
+      dn.add(`s!$C$${row}`, 'n')
+    }
+    expect(dn.getRanges('n').ranges).to.have.members([
+      's!$A$1:$A$10000',
+      's!$C$1:$D$10000',
+      's!$A$10001:$B$40000',
+      's!$D$10001:$D$20000',
+    ])
   })
 })

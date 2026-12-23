@@ -658,7 +658,10 @@ describe('Worksheet', () => {
 
       expect(ws.getColumn(2).values[20000]).to.equal(20000)
       expect(ws.getColumn(3).values).to.deep.equal([])
-      mergeCells.slice(0, 10000).forEach((range) => ws.unMergeCells(range))
+      for (let row = 1; row <= 10000; row++) {
+        ws.unMergeCells(`B${row}`)
+        ws.unMergeCells(`C${row}`)
+      }
       expect(ws.model.merges).to.have.lengthOf(10000)
       ws.unMergeCells('A1:B20000')
       expect(ws.model.merges).to.deep.equal([])

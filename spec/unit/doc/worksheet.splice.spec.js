@@ -62,6 +62,21 @@ describe('Worksheet', () => {
       expect(ws.findRow(8).values).to.deep.equal([, 8])
     })
 
+    it('gives a new row the style of the empty cells above it', () => {
+      ws.getRow(1).font = { size: 9 }
+      ws.getCell('C1').font = { size: 8 }
+      ws.getCell('E1').value = 1
+      ws.insertRow(2, [1, 2, 3, , , 6], 'i+')
+      const sizes = ['A2', 'B2', 'C2', 'D2', 'E2', 'F2'].map(
+        (address) => ws.getCell(address).font?.size,
+      )
+      expect(sizes).to.deep.equal([9, 9, 8, 9, 9, undefined])
+
+      ws.insertRow(2, [1, 2, 3], 'i')
+      expect(ws.getCell('A2').font).to.deep.equal({ size: 9 })
+      expect(ws.getCell('C2').font).to.be.undefined()
+    })
+
     it('gives the copies of a row a style of their own', () => {
       ws.getCell('A1').font = { size: 8 }
       ws.getRow(1).font = { size: 9 }

@@ -955,6 +955,10 @@ describe('Worksheet', () => {
       ws.insertRow(1, [])
       ws.spliceRows(3, 1)
       ws.duplicateRow(100, 100, true)
+      ws.insertRows(201, new Array(100).fill(['new']), 'i+')
+      expect(ws.getCell(300, 3).numFmt).to.equal('0.00')
+      expect(ws.findCell(300, 2)).to.be.undefined()
+      ws.spliceRows(201, 100)
 
       expect(ws.rowCount).to.equal(200)
       ;[2, 100, 200].forEach((row) => {

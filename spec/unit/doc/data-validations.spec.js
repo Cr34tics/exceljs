@@ -55,8 +55,14 @@ describe('DataValidations', () => {
         if (dv.find(`B${row}`).formulae[0] === row) found++
       }
       expect(found).to.equal(40000)
-      dv.add('A40000', other)
-      expect(dv.find('A40000')).to.equal(other)
+
+      for (let row = 1; row <= 10000; row++) {
+        dv.add(`A${row}`, other)
+        dv.remove(`B${10000 + row}`)
+      }
+      expect(dv.find('A10000')).to.equal(other)
+      expect(dv.find('B10000').formulae).to.deep.equal([10000])
+      expect(dv.find('B20000')).to.be.undefined()
     })
 
     it('changes one cell of a small range', () => {

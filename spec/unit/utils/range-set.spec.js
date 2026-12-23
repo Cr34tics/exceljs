@@ -12,27 +12,47 @@ describe('RangeSet', () => {
     const left = 1 + random(60)
     return new Range(top, left, top + random(40), left + random(40))
   }
-  const expectSame = (find, ranges) => {
+  // the last one first
+  const expectSame = (set, ranges) => {
+    expect([...set]).to.have.members(ranges)
     for (let i = 0; i < 300; i++) {
-      const cell = { row: 1 + random(110), col: 1 + random(110) }
-      const expected = ranges.find((range) => range.containsEx(cell))
-      expect(find(cell)).to.equal(expected)
+      const row = 1 + random(110)
+      const col = 1 + random(110)
+      const isAt = (range) => range.containsEx({ row, col })
+      expect(set.find({ row, col })).to.equal(ranges.find(isAt))
+
+      const area = new Range(row, col, row + random(30), col + random(3))
+      const touching = ranges.filter((range) => range.intersects(area))
+      expect(set.touching(area)).to.deep.equal(touching)
     }
   }
   beforeEach(() => {
     seed = 7
   })
 
-  it('finds the first range that a cell is in', () => {
+  it('finds the ranges at a cell and in an area', () => {
     const set = new RangeSet()
     let ranges = Array.from(Array(40), randomRange)
     ranges.forEach((range) => set.add(range))
-    expectSame((cell) => set.find(cell), ranges)
+    ranges.reverse()
+    expectSame(set, ranges)
 
     ranges.slice(5, 25).forEach((range) => set.delete(range))
     ranges = [...ranges.slice(0, 5), ...ranges.slice(25)]
-    expect([...set]).to.deep.equal(ranges)
-    expectSame((cell) => set.find(cell), ranges)
+    expectSame(set, ranges)
+  })
+
+  it('puts the parts of a range in its place', () => {
+    const [last, middle, first] = ['B2:C9', 'B1:D20', 'A1:Z30'].map(
+      (range) => new Range(range),
+    )
+    const set = new RangeSet([first, middle, last])
+    const part = new Range('B5:D20')
+    set.replace(middle, [part])
+
+    expectSame(set, [last, part, first])
+    set.replace(last, [])
+    expectSame(set, [part, first])
   })
 
   it('finds a range at the edges of a sheet', () => {
@@ -47,13 +67,5 @@ describe('RangeSet', () => {
     expect([find(1, 2), find(1, 16384)]).to.deep.equal([1, 1])
     expect([find(2, 16384), find(1048576, 16384)]).to.deep.equal([2, 2])
     expect([find(2, 3), find(3, 3), find(2, 4)]).to.deep.equal([3, -1, -1])
-  })
-
-  it('finds a range in an array that grows', () => {
-    const ranges = Array.from(Array(20), randomRange)
-    const find = (cell) => RangeSet.findIn(ranges, cell)
-    expectSame(find, ranges)
-    ranges.unshift(randomRange())
-    expectSame(find, ranges)
   })
 })
