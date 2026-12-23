@@ -193,6 +193,16 @@ describe('Row', () => {
       expect(row.getCell(8).value).to.be.null()
     })
 
+    it('remove all up to the end', () => {
+      const sheet = createSheetMock()
+      const row = sheet.getRow(1)
+      row.values = [1, 2, 3, 4]
+      row.splice(3, Infinity)
+      expect(row.values).to.deep.equal([, 1, 2])
+      row.splice(2, Infinity, 'two')
+      expect(row.values).to.deep.equal([, 1, 'two'])
+    })
+
     it('remove and insert fewer', () => {
       const sheet = createSheetMock()
       const row = sheet.getRow(1)
