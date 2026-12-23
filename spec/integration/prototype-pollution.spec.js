@@ -3,6 +3,7 @@ const { Readable } = require('stream')
 const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
 
 const ExcelJS = verquire('exceljs')
+const HyperlinkReader = verquire('stream/xlsx/hyperlink-reader')
 const WorksheetReader = verquire('stream/xlsx/worksheet-reader')
 
 // Every object inherits these names. A lookup of one in a plain object finds a
@@ -100,22 +101,33 @@ describe('names that every object inherits', () => {
     })
 
     it(`does not take ${name} for the table of a sheet`, async () => {
-      const loadAndSave = async (target) => {
-        const buffer = await saveEdited(
+      const wb = await load(
+        await saveEdited(
           workbookWithTable(),
           'xl/worksheets/_rels/sheet1.xml.rels',
           /Target="[^"]*table1\.xml"/,
-          `Target="${target}"`,
-        )
-        const wb2 = await load(buffer)
-        return wb2.xlsx.writeBuffer()
-      }
-      const error = await loadAndSave(name).catch((e) => e)
+          `Target="${name}"`,
+        ),
+      )
+      await wb.xlsx.writeBuffer()
 
       expect(takeAddedKeys()).to.deep.equal([])
-      // the same as for any other table that is missing
-      const missing = await loadAndSave('missing.xml').catch((e) => e)
-      expect(error.message).to.equal(missing.message)
+      expect(wb.getWorksheet('sheet').getTables()).to.deep.equal([])
+    })
+
+    it(`does not take ${name} for the shapes of notes`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').getCell('A1').note = 'x'
+      const wb2 = await load(
+        await saveEdited(
+          wb,
+          'xl/worksheets/_rels/sheet1.xml.rels',
+          /Target="[^"]*\.vml"/,
+          `Target="${name}"`,
+        ),
+      )
+
+      expect(wb2.getWorksheet('sheet').getCell('A1').note).to.equal('x')
     })
 
     it(`does not take ${name} for the style of a table column`, async () => {
@@ -123,7 +135,7 @@ describe('names that every object inherits', () => {
         await saveEdited(
           workbookWithTable(),
           'xl/tables/table1.xml',
-          /(<tableColumn [^>]*dxfId=")[^"]*/,
+          /(<tableColumn [^>]*dataDxfId=")[^"]*/,
           `$1${name}`,
         ),
       )
@@ -131,7 +143,7 @@ describe('names that every object inherits', () => {
 
       expect(column.style).to.be.undefined()
       const files = unzipSync(await wb.xlsx.writeBuffer())
-      expect(strFromU8(files['xl/tables/table1.xml'])).not.to.contain('dxfId')
+      expect(strFromU8(files['xl/tables/table1.xml'])).not.to.contain('DxfId')
     })
 
     it(`does not take ${name} for a column to splice`, () => {
@@ -409,23 +421,21 @@ describe('names that every object inherits', () => {
     })
 
     it(`does not take ${name} for a relationship of a sheet`, async () => {
-      const loadWith = async (id) => {
-        const wb = new ExcelJS.Workbook()
-        wb.addWorksheet('sheet').getCell('A1').value = {
-          text: 'x',
-          hyperlink: 'https://example.com',
-        }
-        const buffer = await saveEdited(
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').getCell('A1').value = {
+        text: 'x',
+        hyperlink: 'https://example.com',
+      }
+      const wb2 = await load(
+        await saveEdited(
           wb,
           'xl/worksheets/sheet1.xml',
           /(<hyperlink [^>]*r:id=")[^"]*/,
-          `$1${id}`,
-        )
-        return load(buffer).catch((e) => e.message)
-      }
+          `$1${name}`,
+        ),
+      )
 
-      // the same as for any other relationship that is missing
-      expect(await loadWith(name)).to.equal(await loadWith('missing'))
+      expect(wb2.getWorksheet('sheet').getCell('A1').value).to.equal('x')
     })
 
     it(`does not take ${name} for the link of an image`, async () => {
@@ -501,6 +511,21 @@ describe('names that every object inherits', () => {
       expect(() => {
         cell.model = { address: 'A1', type: name, value: 1 }
       }).to.throw(`Could not create Value of type ${name}`)
+    })
+
+    it(`keeps the target of a link with the id ${name} when streaming`, async () => {
+      const type =
+        'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
+      const reader = new HyperlinkReader({
+        iterator: Readable.from([
+          `<Relationships><Relationship Id="${name}" Type="${type}" Target="x"/></Relationships>`,
+        ]),
+        options: { hyperlinks: 'cache' },
+      })
+      await reader.read()
+
+      expect(Object.keys(reader.hyperlinks)).to.deep.equal([name])
+      expect(reader.hyperlinks[name].target).to.equal('x')
     })
 
     it(`keeps a link of the cell ${name} when streaming`, async () => {

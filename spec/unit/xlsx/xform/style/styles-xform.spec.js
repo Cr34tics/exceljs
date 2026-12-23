@@ -14,7 +14,10 @@ const expectations = [
     preparedModel: require('./data/styles.1.1.json'),
     xml: fs.readFileSync(`${__dirname}/data/styles.1.2.xml`).toString(),
     get parsedModel() {
-      return this.preparedModel
+      const model = structuredClone(this.preparedModel)
+      // the defaults, which the file leaves out
+      Object.assign(model.fills[2], { gradient: 'angle', degree: 0 })
+      return model
     },
     tests: ['render', 'renderIn', 'parse'],
   },

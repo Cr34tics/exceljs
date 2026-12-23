@@ -299,7 +299,6 @@ contributions are covered by the project's MIT licence.
       <li><a href="#error-value">Error Value</a></li>
     </ul>
   </li>
-  <li><a href="#config">Config</a></li>
   <li><a href="#known-issues">Known Issues</a></li>
   <li><a href="#release-history">Release History</a></li>
 </ul>
@@ -1220,7 +1219,7 @@ worksheet.getCell('A1').dataValidation = {
   operator: 'notEqual',
   showErrorMessage: true,
   formulae: [5],
-  errorStyle: 'error',
+  errorStyle: 'stop',
   errorTitle: 'Five',
   error: 'The value must not be Five',
 }
@@ -1352,8 +1351,8 @@ ws.getCell('B1').note = {
     inset: [0.25, 0.25, 0.35, 0.35],
   },
   protection: {
-    locked: True,
-    lockText: False,
+    locked: 'True',
+    lockText: 'False',
   },
   editAs: 'twoCells',
 }
@@ -1853,7 +1852,7 @@ ws.getCell('A2').fill = {
 ws.getCell('A3').fill = {
   type: 'pattern',
   pattern: 'solid',
-  fgColor: { argb: 'F08080' },
+  fgColor: { argb: 'FFF08080' },
 }
 
 // fill A4 with blue-white-blue gradient from left to right
@@ -2174,26 +2173,32 @@ A rule with `stopIfTrue: true` keeps the rules with a lower priority from being 
 | showValue |          | true           | Specifies whether the cells in the applied range display the icon and cell value, or the icon only                                             |
 | reverse   |          | false          | Specifies whether the icons in the icon set specified in iconSet are show in reserve order. If custom equals "true" this value must be ignored |
 | custom    |          | false          | Specifies whether a custom set of icons is used                                                                                                |
+| icons     |          |                | for a custom set, array of `{ iconSet, iconId }` from the lowest value to the highest, with `iconSet: 'NoIcons'` for no icon                   |
 | cfvo      |          |                | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range                                                  |
 | style     |          |                | style structure to apply if the comparison returns true                                                                                        |
 
 ### Data Bar[⬆](#contents)<!-- Link generated with jump2header -->
 
-| Field                                | Optional | Default       | Description                                                                                                                     |
-| ------------------------------------ | -------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| type                                 |          |               | 'dataBar'                                                                                                                       |
-| priority                             | Y        | &lt;auto&gt;  | determines priority ordering of styles                                                                                          |
-| minLength                            |          | 0             | Specifies the length of the shortest data bar in this conditional formatting range                                              |
-| maxLength                            |          | 100           | Specifies the length of the longest data bar in this conditional formatting range                                               |
-| showValue                            |          | true          | Specifies whether the cells in the conditional formatting range display both the data bar and the numeric value or the data bar |
-| gradient                             |          | true          | Specifies whether the data bar has a gradient fill                                                                              |
-| border                               |          | true          | Specifies whether the data bar has a border                                                                                     |
-| negativeBarColorSameAsPositive       |          | true          | Specifies whether the data bar has a negative bar color that is different from the positive bar color                           |
-| negativeBarBorderColorSameAsPositive |          | true          | Specifies whether the data bar has a negative border color that is different from the positive border color                     |
-| axisPosition                         |          | 'auto'        | Specifies the axis position for the data bar                                                                                    |
-| direction                            |          | 'leftToRight' | Specifies the direction of the data bar                                                                                         |
-| cfvo                                 |          |               | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range                                   |
-| style                                |          |               | style structure to apply if the comparison returns true                                                                         |
+| Field                                | Optional | Default                | Description                                                                                                                     |
+| ------------------------------------ | -------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| type                                 |          |                        | 'dataBar'                                                                                                                       |
+| priority                             | Y        | &lt;auto&gt;           | determines priority ordering of styles                                                                                          |
+| minLength                            |          | 0                      | Specifies the length of the shortest data bar in this conditional formatting range                                              |
+| maxLength                            |          | 100                    | Specifies the length of the longest data bar in this conditional formatting range                                               |
+| showValue                            |          | true                   | Specifies whether the cells in the conditional formatting range display both the data bar and the numeric value or the data bar |
+| gradient                             |          | true                   | Specifies whether the data bar has a gradient fill                                                                              |
+| border                               |          | false                  | Specifies whether the data bar has a border                                                                                     |
+| negativeBarColorSameAsPositive       |          | false                  | Specifies whether the data bar has a negative bar color that is different from the positive bar color                           |
+| negativeBarBorderColorSameAsPositive |          | true                   | Specifies whether the data bar has a negative border color that is different from the positive border color                     |
+| axisPosition                         |          | 'auto'                 | Specifies the axis position for the data bar                                                                                    |
+| direction                            |          | 'context'              | Specifies the direction of the data bar                                                                                         |
+| cfvo                                 |          |                        | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range                                   |
+| color                                |          | `{ argb: 'FF638EC6' }` | Color of the data bar                                                                                                           |
+| borderColor                          |          |                        | Color of the border, if `border` is true                                                                                        |
+| negativeFillColor                    |          |                        | Color of the bar of a negative value, unless `negativeBarColorSameAsPositive` is true                                           |
+| negativeBorderColor                  |          |                        | Color of the border of a negative value, if `negativeBarBorderColorSameAsPositive` is false                                     |
+| axisColor                            |          |                        | Color of the axis between negative and positive values                                                                          |
+| style                                |          |                        | style structure to apply if the comparison returns true                                                                         |
 
 ### Contains Text[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -2778,10 +2783,10 @@ The constructor takes a required input argument and an optional options argument
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | input (required)      | Specifies the name of the file or the readable stream from which to read the XLSX workbook.                                                                                                                                                                                             |
 | options (optional)    | Specifies how to handle the event types occuring during the read parsing.                                                                                                                                                                                                               |
-| options.entries       | Specifies whether to emit entries (`'emit'`) or not (`'ignore'`). Default is `'emit'`.                                                                                                                                                                                                  |
+| options.entries       | Specifies whether to emit entries (`'emit'`) or not (`'ignore'`). Default is `'ignore'`.                                                                                                                                                                                                |
 | options.sharedStrings | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
-| options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'cache'`.                                                                                        |
-| options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'cache'`.                                                                                                                   |
+| options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which collects them by address in `worksheetReader.hyperlinks` while the worksheet is read, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'ignore'`.                                           |
+| options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'ignore'`.                                                                                                                  |
 | options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`.                                                                                                                                                                                               |
 
 ```js
@@ -3039,17 +3044,17 @@ worksheet.fillFormula('A2:A100', 'A1+1', (row, col) => row)
 To distinguish between real and translated formula cells, use the formulaType getter:
 
 ```javascript
-worksheet.getCell('A3').formulaType === Enums.FormulaType.Master
-worksheet.getCell('B3').formulaType === Enums.FormulaType.Shared
+worksheet.getCell('A3').formulaType === ExcelJS.FormulaType.Master
+worksheet.getCell('B3').formulaType === ExcelJS.FormulaType.Shared
 ```
 
 Formula type has the following values:
 
-| Name                     | Value |
-| ------------------------ | ----- |
-| Enums.FormulaType.None   | 0     |
-| Enums.FormulaType.Master | 1     |
-| Enums.FormulaType.Shared | 2     |
+| Name                       | Value |
+| -------------------------- | ----- |
+| ExcelJS.FormulaType.None   | 0     |
+| ExcelJS.FormulaType.Master | 1     |
+| ExcelJS.FormulaType.Shared | 2     |
 
 ### Array Formula[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -3160,19 +3165,7 @@ if they rely on Bluebird's extra features.
 To mitigate this the following two changes were added to 0.3.0:
 
 - A more fully featured and still browser compatible promise lib is used by default. This lib supports many of the features of Bluebird but with a much lower footprint.
-- An option to inject a different Promise implementation. See <a href="#config">Config</a> section for more details.
-
-# Config[⬆](#contents)<!-- Link generated with jump2header -->
-
-ExcelJS now supports dependency injection for the promise library.
-You can restore Bluebird promises by including the following code in your module...
-
-```javascript
-ExcelJS.config.setValue('promise', require('bluebird'))
-```
-
-Please note: I have tested ExcelJS with bluebird specifically (since up until recently this was the library it used).
-From the tests I have done it will not work with Q.
+- An option to inject a different Promise implementation. (Later versions use the native Promise only, and no longer have it.)
 
 # Caveats[⬆](#contents)<!-- Link generated with jump2header -->
 

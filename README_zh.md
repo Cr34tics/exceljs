@@ -163,7 +163,6 @@ npm install exceljs
       <li><a href="#错误值">错误值</a></li>
     </ul>
   </li>
-  <li><a href="#配置">配置</a></li>
   <li><a href="#已知的问题">已知的问题</a></li>
   <li><a href="#发布历史">发布历史</a></li>
 </ul>
@@ -697,6 +696,8 @@ worksheet.getColumn(7).values = [, , 2, 3, , 5, , 7, , , , 11]
 // 剪切一列或多列（右边的列向左移动）
 // 如果定义了列属性，则会相应地对其进行切割或移动
 // 已知问题：如果拼接导致任何合并的单元格移动，结果可能是不可预测的
+// 数据验证、图像、分页符、表格、条件格式、共享公式、自动筛选、打印区域和打印标题不会移动，
+// 公式仍引用原来的地址
 worksheet.spliceColumns(3, 2)
 
 // 删除一列，再插入两列。
@@ -942,6 +943,8 @@ const insertedRowsOriginal = worksheet.insertRows(1, rows, 'o')
 ```javascript
 // Cut one or more rows (rows below are shifted up)
 // Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+// 数据验证、图像、分页符、表格、条件格式、共享公式、自动筛选、打印区域和打印标题不会移动，
+// 公式仍引用原来的地址
 worksheet.spliceRows(4, 3)
 
 // remove one row and insert two more.
@@ -1056,7 +1059,7 @@ worksheet.getCell('A1').dataValidation = {
   operator: 'notEqual',
   showErrorMessage: true,
   formulae: [5],
-  errorStyle: 'error',
+  errorStyle: 'stop',
   errorTitle: 'Five',
   error: 'The value must not be Five',
 }
@@ -1188,8 +1191,8 @@ ws.getCell('B1').note = {
     inset: [0.25, 0.25, 0.35, 0.35],
   },
   protection: {
-    locked: True,
-    lockText: False,
+    locked: 'True',
+    lockText: 'False',
   },
   editAs: 'twoCells',
 }
@@ -1959,26 +1962,32 @@ worksheet.addConditionalFormatting({
 | showValue |      | true           | 指定应用范围内的单元格是显示图标和单元格值，还是仅显示图标                                          |
 | reverse   |      | false          | 指定是否以保留顺序显示 `iconSet` 中指定的图标集中的图标。 如果 `custom` 等于 `true`，则必须忽略此值 |
 | custom    |      | false          | 指定是否使用自定义图标集                                                                            |
+| icons     |      |                | 自定义图标集的 `{ iconSet, iconId }` 数组，从最低值到最高值；`iconSet: 'NoIcons'` 表示没有图标      |
 | cfvo      |      |                | 2到5个条件格式化值对象的数组，指定值范围内的航路点                                                  |
 | style     |      |                | 如果比较返回 true，则应用样式结构                                                                   |
 
 ### 数据条[⬆](#目录)<!-- Link generated with jump2header -->
 
-| 字段                                 | 可选 | 默认值        | 描述                                                       |
-| ------------------------------------ | ---- | ------------- | ---------------------------------------------------------- |
-| type                                 |      |               | `'dataBar'`                                                |
-| priority                             | Y    | &lt;auto&gt;  | 确定样式的优先顺序                                         |
-| minLength                            |      | 0             | 指定此条件格式范围内最短数据条的长度                       |
-| maxLength                            |      | 100           | 指定此条件格式范围内最长数据条的长度                       |
-| showValue                            |      | true          | 指定条件格式范围内的单元格是否同时显示数据条和数值或数据条 |
-| gradient                             |      | true          | 指定数据条是否具有渐变填充                                 |
-| border                               |      | true          | 指定数据条是否有边框                                       |
-| negativeBarColorSameAsPositive       |      | true          | 指定数据条是否具有与正条颜色不同的负条颜色                 |
-| negativeBarBorderColorSameAsPositive |      | true          | 指定数据条的负边框颜色是否不同于正边框颜色                 |
-| axisPosition                         |      | 'auto'        | 指定数据条的轴位置                                         |
-| direction                            |      | 'leftToRight' | 指定数据条的方向                                           |
-| cfvo                                 |      |               | 2 到 5 个条件格式化值对象的数组，指定值范围内的航路点      |
-| style                                |      |               | 如果比较返回 true，则应用样式结构                          |
+| 字段                                 | 可选 | 默认值                 | 描述                                                                       |
+| ------------------------------------ | ---- | ---------------------- | -------------------------------------------------------------------------- |
+| type                                 |      |                        | `'dataBar'`                                                                |
+| priority                             | Y    | &lt;auto&gt;           | 确定样式的优先顺序                                                         |
+| minLength                            |      | 0                      | 指定此条件格式范围内最短数据条的长度                                       |
+| maxLength                            |      | 100                    | 指定此条件格式范围内最长数据条的长度                                       |
+| showValue                            |      | true                   | 指定条件格式范围内的单元格是否同时显示数据条和数值或数据条                 |
+| gradient                             |      | true                   | 指定数据条是否具有渐变填充                                                 |
+| border                               |      | false                  | 指定数据条是否有边框                                                       |
+| negativeBarColorSameAsPositive       |      | false                  | 指定数据条是否具有与正条颜色不同的负条颜色                                 |
+| negativeBarBorderColorSameAsPositive |      | true                   | 指定数据条的负边框颜色是否不同于正边框颜色                                 |
+| axisPosition                         |      | 'auto'                 | 指定数据条的轴位置                                                         |
+| direction                            |      | 'context'              | 指定数据条的方向                                                           |
+| cfvo                                 |      |                        | 2 到 5 个条件格式化值对象的数组，指定值范围内的航路点                      |
+| color                                |      | `{ argb: 'FF638EC6' }` | 数据条的颜色                                                               |
+| borderColor                          |      |                        | 边框颜色（`border` 为 true 时）                                            |
+| negativeFillColor                    |      |                        | 负值数据条的颜色（除非 `negativeBarColorSameAsPositive` 为 true）          |
+| negativeBorderColor                  |      |                        | 负值数据条的边框颜色（`negativeBarBorderColorSameAsPositive` 为 false 时） |
+| axisColor                            |      |                        | 负值与正值之间的坐标轴颜色                                                 |
+| style                                |      |                        | 如果比较返回 true，则应用样式结构                                          |
 
 ### 包含文字[⬆](#目录)<!-- Link generated with jump2header -->
 
@@ -2490,10 +2499,10 @@ await workbook.commit()
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | input (必需的)        | 指定从中读取XLSX工作簿的文件或可读流的名称                                                                                                                                               |
 | options (可选的)      | 指定如何处理读取解析期间发生的事件类型                                                                                                                                                   |
-| options.entries       | 指定是否去触发事件(`'emit'`)或者不发出事件(`'ignore'`)，默认值是`'emit'`                                                                                                                 |
+| options.entries       | 指定是否去触发事件(`'emit'`)或者不发出事件(`'ignore'`)，默认值是`'ignore'`                                                                                                               |
 | options.sharedStrings | 指定是否去缓存(`'cache'`)共享字符串，将其插入到相应的单元格值中，或者是否去触发(`'emit'`)或忽略(`'ignore'`)它们，在这两种情况下，单元格值都将是对共享字符串索引的引用。默认值是`'cache'` |
-| options.hyperlinks    | 指定是否去缓存超链接(`'cache'`)，将其插入到相应的单元格值中，是否去触发(`'emit'`)或忽略(`'ignore'`)它们。默认值是`'cache'`                                                               |
-| options.styles        | 指定是否去缓存样式(`'cache'`)，将其插入到相应的行或单元格值中，或是否忽略(`'忽略'`)它们。默认值是`'cache'`                                                                               |
+| options.hyperlinks    | 指定是否去缓存超链接(`'cache'`)，在读取工作表时按单元格地址将其收集到 `worksheetReader.hyperlinks` 中，是否去触发(`'emit'`)或忽略(`'ignore'`)它们。默认值是`'ignore'`                    |
+| options.styles        | 指定是否去缓存样式(`'cache'`)，将其插入到相应的行或单元格值中，或是否忽略(`'忽略'`)它们。默认值是`'ignore'`                                                                              |
 | options.worksheets    | 指定是否去触发(`'emit'`)或忽略(`'ignore'`)工作表。默认值是`'emit'`                                                                                                                       |
 
 ```js
@@ -2730,17 +2739,17 @@ worksheet.fillFormula('A2:A100', 'A1+1', (row, col) => row)
 要区分真正的和转换后的公式单元格，请使用 FormulaType getter：
 
 ```javascript
-worksheet.getCell('A3').formulaType === Enums.FormulaType.Master
-worksheet.getCell('B3').formulaType === Enums.FormulaType.Shared
+worksheet.getCell('A3').formulaType === ExcelJS.FormulaType.Master
+worksheet.getCell('B3').formulaType === ExcelJS.FormulaType.Shared
 ```
 
 公式类型具有以下值：
 
-| 名称                     | 值  |
-| ------------------------ | --- |
-| Enums.FormulaType.None   | 0   |
-| Enums.FormulaType.Master | 1   |
-| Enums.FormulaType.Shared | 2   |
+| 名称                       | 值  |
+| -------------------------- | --- |
+| ExcelJS.FormulaType.None   | 0   |
+| ExcelJS.FormulaType.Master | 1   |
+| ExcelJS.FormulaType.Shared | 2   |
 
 ### 数组公式[⬆](#目录)<!-- Link generated with jump2header -->
 
@@ -2846,17 +2855,7 @@ worksheet.getCell('A2').value = { error: '#VALUE!' }
 为了减少这种情况的出现，在0.3.0中添加了以下两个更改：
 
 - 默认情况下使用功能更全且仍与浏览器兼容的 promise lib。 该库支持 Bluebird 的许多功能，但占用空间少得多。
-- 注入其他 Promise 实现的选项。有关更多详细信息，请参见<a href="#配置">配置</a>部分。
-
-# 配置[⬆](#目录)<!-- Link generated with jump2header -->
-
-ExcelJS现在支持对 Promise 库的依赖项注入。您可以通过在模块中包含以下代码来还原 Bluebird Promise。
-
-```javascript
-ExcelJS.config.setValue('promise', require('bluebird'))
-```
-
-请注意：我已经使用 bluebird 专门测试了 ExcelJS（直到最近，这是它使用的库）。根据我所做的测试，它不适用于 Q。
+- 注入其他 Promise 实现的选项。（后来的版本只使用原生 Promise，不再提供此选项。）
 
 # 注意事项[⬆](#目录)<!-- Link generated with jump2header -->
 

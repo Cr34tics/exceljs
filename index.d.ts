@@ -356,6 +356,7 @@ export interface DataValidation {
   operator?: DataValidationOperator
   error?: string
   errorTitle?: string
+  /** `stop` (the default), `warning` or `information` */
   errorStyle?: string
   prompt?: string
   promptTitle?: string
@@ -1165,6 +1166,8 @@ export type IconSetTypes =
   | '3Stars'
   | '3Symbols'
   | '3Symbols2'
+  /** The default, the same as `3TrafficLights1` */
+  | '3TrafficLights'
   | '3TrafficLights1'
   | '3TrafficLights2'
   | '3Triangles'
@@ -1181,7 +1184,10 @@ export type CfvoTypes =
 
 export interface Cvfo {
   type: CfvoTypes
-  value?: number
+  /** A number, or a formula such as `$B$1` */
+  value?: number | string
+  /** Icon sets only: `false` if a value has to be greater than this one, not equal */
+  gte?: boolean
 }
 export interface ConditionalFormattingBaseRule {
   priority?: number
@@ -1234,6 +1240,8 @@ export interface IconSetRuleType extends ConditionalFormattingBaseRule {
   reverse?: boolean
   custom?: boolean
   iconSet?: IconSetTypes
+  /** The icons of a custom set, from the lowest value to the highest */
+  icons?: { iconSet: IconSetTypes; iconId?: number }[]
   cfvo?: Cvfo[]
 }
 
@@ -1275,6 +1283,11 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
   axisPosition?: 'auto' | 'middle' | 'none'
   direction?: 'context' | 'leftToRight' | 'rightToLeft'
   cfvo?: Cvfo[]
+  color?: Partial<Color>
+  borderColor?: Partial<Color>
+  negativeFillColor?: Partial<Color>
+  negativeBorderColor?: Partial<Color>
+  axisColor?: Partial<Color>
 }
 
 export type ConditionalFormattingRule =
@@ -1994,6 +2007,7 @@ export interface WorkbookModel {
   revision: Date
   contentStatus: string
   themes: string[]
+  defaultStyle?: Partial<Style>
   media: Media[]
 }
 
@@ -2295,10 +2309,6 @@ export interface Table
    * Remove a column with data
    */
   removeColumns: (colIndex: number, count?: number) => void
-}
-
-export namespace config {
-  function setValue(key: 'promise', promise: any): void
 }
 
 export namespace stream {

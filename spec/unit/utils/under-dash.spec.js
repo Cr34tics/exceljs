@@ -86,6 +86,12 @@ describe('under-dash', () => {
       }
     })
 
+    it('works on objects without a prototype', () => {
+      const bare = { __proto__: null, a: 1 }
+      expect(_.isEqual({ a: 1 }, bare)).to.be.true()
+      expect(_.isEqual({ b: 1 }, bare)).to.be.false()
+    })
+
     it('works on complex arrays', () => {
       for (let i = 0; i < values.length; i++) {
         for (let j = 0; j < values.length; j++) {

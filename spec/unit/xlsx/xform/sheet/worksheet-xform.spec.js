@@ -193,7 +193,7 @@ describe('WorksheetXform', () => {
     const type =
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
     const notes = [{ texts: [] }, { texts: [] }]
-    const comments = notes.map((note) => ({ note }))
+    const comments = notes.map((note, i) => ({ ref: `A${i + 1}`, note }))
     let reads = 0
     new WorksheetXform().reconcile(
       {
@@ -209,7 +209,8 @@ describe('WorksheetXform', () => {
         vmlDrawings: {
           get v() {
             reads++
-            return { comments: [{ editAs: 'absolute' }] }
+            const cell = { row: 0, col: 0 }
+            return { comments: [{ cell, editAs: 'absolute' }] }
           },
         },
       },
