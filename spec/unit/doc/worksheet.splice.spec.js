@@ -92,6 +92,16 @@ describe('Worksheet', () => {
       expect(ws.getRow(3).font.size).to.equal(9)
     })
 
+    it('gives a merge in a copy the style of the copied row', () => {
+      ws.getRow(1).font = { size: 9 }
+      ws.getCell('E1').value = 1
+      ws.mergeCells('C2:C3')
+      ws.duplicateRow(1, 1)
+
+      expect(ws.getCell('C2').font).to.deep.equal({ size: 9 })
+      expect(ws.model.merges).to.deep.equal(['C2:C3'])
+    })
+
     it('leaves no style of a removed row in a cell that was merged', () => {
       ws.mergeCells('B1:B3')
       ws.getRow(1).font = { bold: true }

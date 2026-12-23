@@ -286,6 +286,17 @@ describe('Worksheet', () => {
       })
     })
 
+    it('unmerges in an area that goes on beside the worksheet', () => {
+      const ws = new Excel.Workbook().addWorksheet('blort')
+      ws.mergeCells('A1:B2')
+      ws.mergeCells('XFC1:XFD2')
+
+      ws.unMergeCells(-1, -1, 3, 3)
+      expect(ws.model.merges).to.deep.equal(['XFC1:XFD2'])
+      ws.unMergeCells(1, 16380, 3, 16390)
+      expect(ws.model.merges).to.deep.equal([])
+    })
+
     it('keeps a merge when its rows get new values', () => {
       const ws = new Excel.Workbook().addWorksheet('blort')
       ws.mergeCells('A1:A3')
