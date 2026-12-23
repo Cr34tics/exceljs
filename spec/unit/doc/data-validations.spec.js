@@ -24,12 +24,23 @@ describe('DataValidations', () => {
       expect(dv.find('B2')).to.equal(other)
       expect(dv.find('A2')).to.equal(big)
       expect(dv.model).to.deep.equal({
-        'A1:B1': big,
+        A1: big,
+        B1: big,
         A2: big,
         B2: other,
         'A3:B1048576': big,
         C1: other,
       })
+    })
+
+    it('does not get a range for each row that loses a cell', () => {
+      dv = new DataValidations({ 'A1:J20000': big })
+      for (let row = 1; row <= 50; row++) dv.remove(`C${row}`)
+
+      expect(dv.find('C50')).to.be.undefined()
+      expect(dv.find('D50')).to.equal(big)
+      const ranges = Object.keys(dv.model).filter((key) => key.includes(':'))
+      expect(ranges).to.deep.equal(['A51:J20000'])
     })
 
     it('removes one cell', () => {
@@ -106,7 +117,8 @@ describe('DataValidations', () => {
     dv.add('b4:c4', second)
     expect(dv.find('B4')).to.equal(second)
     expect(dv.model).to.deep.equal({
-      'A3:B3': first,
+      A3: first,
+      B3: first,
       A4: first,
       'B4:C4': second,
     })
@@ -116,18 +128,17 @@ describe('DataValidations', () => {
     dv.add('C:B', first)
     expect(dv.find('B4')).to.equal(first)
     dv.remove('4:1048576')
-    expect(dv.model).to.deep.equal({
-      A3: first,
-      D1: first,
-      'B1:C3': first,
+    const left = {}
+    ;['A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3'].forEach((cell) => {
+      left[cell] = first
     })
+    expect(dv.model).to.deep.equal({ ...left, D1: first })
 
     // there are more keys than cells in the range now
     dv.add('D2 D3 D4 D5', first)
     dv.add('D1:D3', second)
     expect(dv.model).to.deep.equal({
-      A3: first,
-      'B1:C3': first,
+      ...left,
       'D1:D3': second,
       D4: first,
       D5: first,

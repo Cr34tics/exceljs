@@ -317,6 +317,11 @@ describe('WorkbookReader', () => {
     const parts = unzipSync(await workbook.xlsx.writeBuffer())
     const xml = strFromU8(parts[name])
       .replace(' width="11"', '')
+      // only the first ones count
+      .replace(
+        '</cols>',
+        '</cols><cols><col min="1" max="2" width="99"/></cols>',
+      )
       .replace(/<row r="[^"]*"/g, '<row')
       .replace(/<c r="[^"4]*"/g, '<c')
     parts[name] = strToU8(xml)

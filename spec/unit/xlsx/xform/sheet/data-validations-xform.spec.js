@@ -320,10 +320,10 @@ describe('DataValidationsXform', () => {
     model.F9 = dv.find('A2')
 
     expect(write(model)).to.deep.equal([
-      custom('C5:C6', 'E2'),
-      custom('C8:C9', 'E5'),
       custom('A1', 'E2'),
       custom('A2:A3', 'E2'),
+      custom('C5:C6', 'E2'),
+      custom('C8:C9', 'E5'),
       custom('F9', 'E2'),
     ])
   })
@@ -360,12 +360,7 @@ describe('DataValidationsXform', () => {
     dv.add('B5', dv.find('B4'))
     dv.add('B10', dv.find('B9'))
 
-    expect(write(dv.model)).to.have.members([
-      custom('B2:B4', 'INDIRECT(A2)'),
-      custom('B5', 'INDIRECT(A5)'),
-      custom('B6:B9', 'INDIRECT(A6)'),
-      custom('B10', 'INDIRECT(A10)'),
-    ])
+    expect(write(dv.model)).to.deep.equal([custom('B2:B10', 'INDIRECT(A2)')])
   })
 
   it('keeps relative formulas', async () => {
@@ -388,6 +383,44 @@ describe('DataValidationsXform', () => {
     expect(write(await read(...other))).to.deep.equal(other)
     const same = await read(custom('A1:A2', 'D1'), custom('A3', 'D3'))
     expect(write(same)).to.deep.equal([custom('A1:A3', 'D1')])
+  })
+
+  it('reads each address once, and at most two formulas', async () => {
+    // XFE1 is beyond the last column
+    const addresses = `A1 ${'XFE1 '.repeat(500000)}A1`
+    const xml = custom(addresses, '1').replace(
+      /<formula1>.*<\/formula1>/,
+      (one) => one.repeat(3),
+    )
+    expect(await read(xml)).to.deep.equal({
+      A1: { type: 'custom', formulae: ['1', '1'] },
+    })
+  })
+
+  it('is not slow with long formulas', async () => {
+    const sum = (cell, length) => Array(length).fill(cell).join('+')
+    const alternate = Array.from({ length: 200 }, (none, i) => `A${2 * i + 1}`)
+    const cells = alternate.join(' ')
+
+    // the formula moves to each cell
+    const relative = await read(custom(cells, sum('D1', 2700)))
+    expect(write(relative)[199]).to.equal(custom('A399', sum('D399', 2700)))
+    // or it is too long for Excel, so it stays as it reads
+    const formula = sum('D1', 20000)
+    const separate = await read(custom(cells, formula))
+    expect(write(separate)[199]).to.equal(custom('A399', formula))
+
+    // each keeps its own cells
+    const twins = [
+      custom('A1:A2500', sum('D1', 2700)),
+      custom('A2501:A5000', sum('D2501', 1600)),
+    ]
+    expect(write(await read(...twins))).to.deep.equal(twins)
+
+    const others = Array.from({ length: 1000 }, (none, i) =>
+      custom(`A${i + 1}`, `${sum('D1', 2500)}+${i}`),
+    )
+    expect(write(await read(...others))).to.deep.equal(others)
   })
 
   it('writes the text of a date as a date', () => {

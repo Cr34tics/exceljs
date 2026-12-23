@@ -268,6 +268,19 @@ describe('Worksheet', () => {
     })
   })
 
+  it('is not slow with many merges in a row or a cell far below them', () => {
+    const ws = new Excel.Workbook().addWorksheet('blort')
+    for (let col = 1; col < 4000; col += 2) ws.mergeCells(1, col, 1, col + 1)
+    ws.model.merges.forEach((merge) => ws.unMergeCells(merge))
+    expect(ws.hasMerges).to.be.false()
+
+    ws.getCell('XFD1048576').value = 1
+    for (let col = 1; col <= 200; col++) {
+      ws.mergeCellsWithoutStyle(1, col, 1048576, col)
+    }
+    expect(ws.model.merges).to.have.lengthOf(200)
+  })
+
   // its cells are not created, but they act as if they were there
   describe('Merge of more than 100,000 cells', () => {
     let ws

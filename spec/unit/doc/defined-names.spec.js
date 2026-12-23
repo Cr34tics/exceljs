@@ -1,4 +1,5 @@
 const DefinedNames = verquire('doc/defined-names')
+const colCache = verquire('utils/col-cache')
 
 describe('DefinedNames', () => {
   it('adds names for cells', () => {
@@ -245,6 +246,22 @@ describe('DefinedNames', () => {
       expectRanges('s!$B$10:$D$1048576', 's!$F$10:$XFD$1048576')
     })
 
+    it('does not get a range for each row that loses a cell', () => {
+      dn.model = [{ name: 'big', ranges: ['s!$A$1:$J$20000'] }]
+      for (let row = 1; row <= 50; row++) dn.remove(`s!C${row}`, 'big')
+
+      expect(dn.getMatrix('big').bigRanges).to.have.lengthOf(1)
+      expectRanges('s!$A$1:$B$50', 's!$D$1:$J$50', 's!$A$51:$J$20000')
+    })
+
+    it('is not slow with many of them and many cells', () => {
+      const names = Array.from({ length: 20000 }, (none, i) => i + 1)
+      const rows = names.map((i) => `s!$${2 * i}:$${2 * i}`)
+      const cells = names.map((i) => `s!$A$${2 * i + 1}`)
+      dn.model = [{ name: 'big', ranges: [...rows, ...cells] }]
+      expect(dn.getMatrix('big').bigRanges).to.have.lengthOf(20000)
+    })
+
     it('can have very many of them', function () {
       this.timeout(20000)
       const ranges = Array(200000).fill('s!$A$1:$B$1048576')
@@ -297,6 +314,15 @@ describe('DefinedNames', () => {
     dn.model = [{ name: 'n', ranges }]
 
     expect(dn.model).to.deep.equal([{ name: 'n', ranges }])
+  })
+
+  it('is not slow when each cell of a row loses its name', () => {
+    const dn = new DefinedNames()
+    dn.add('s!$A$1:$XFC$1', 'n')
+    for (let col = 1; col < 16384; col++) {
+      dn.remove(`s!${colCache.n2l(col)}1`, 'n')
+    }
+    expect(dn.model).to.deep.equal([])
   })
 
   it('is not slow with many digits', () => {

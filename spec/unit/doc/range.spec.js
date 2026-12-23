@@ -385,6 +385,24 @@ describe('Range', () => {
     expect(new Range(1, 1, 2, 2, 20.26).range).to.equal("'20.26'!A1:B2")
   })
 
+  it('goes through its cells, and ends for rows above 2 ** 53', () => {
+    const cellsOf = (address) => {
+      const cells = []
+      new Range(address).forEachAddress((cell) => {
+        cells.push(cell)
+        if (cells.length > 9) throw new Error('never ends')
+      })
+      return cells
+    }
+
+    expect(cellsOf('C3:D4')).to.deep.equal(['C3', 'C4', 'D3', 'D4'])
+    expect(cellsOf('A99999999999999999999')).to.deep.equal([])
+    expect(cellsOf('A9007199254740990:A9007199254740992')).to.deep.equal([
+      'A9007199254740990',
+      'A9007199254740991',
+    ])
+  })
+
   it('detects containment', () => {
     const C3F6 = new Range('C3:F6')
 
