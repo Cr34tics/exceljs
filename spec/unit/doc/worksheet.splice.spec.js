@@ -260,6 +260,15 @@ describe('Worksheet', () => {
       expect(columnA()).to.deep.equal([1, 2, 3, 4, 5])
     })
 
+    it('leaves out an empty row that would go over the edge', () => {
+      ws.getRow(1048576).height = 20
+      ws.insertRow(1, ['new'])
+
+      expect(ws.rowCount).to.equal(6)
+      expect(ws.lastRow.number).to.equal(6)
+      expect(columnA()).to.deep.equal(['new', 1, 2, 3, 4, 5])
+    })
+
     it('works without columns', () => {
       const { model } = new Excel.Workbook().addWorksheet('empty')
       ws.model = model
