@@ -65,6 +65,16 @@ describe('RangeSet', () => {
     expect(set.find({ row: 2, col: 2 })).to.equal(range)
   })
 
+  it('takes no time to take out ranges that overlap', () => {
+    const ranges = Array.from(Array(40000), () => new Range('B2:C9'))
+    const set = new RangeSet(ranges)
+    const [first, ...others] = ranges
+    others.forEach((range) => set.replace(range, [new Range('B9:C9')]))
+    expect(set.find({ row: 2, col: 2 })).to.equal(first)
+    set.touching(new Range('B9')).forEach((range) => set.delete(range))
+    expect(set.size).to.equal(0)
+  })
+
   it('finds nothing after clear()', () => {
     const range = new Range('B2:C9')
     const set = new RangeSet([range])

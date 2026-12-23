@@ -945,6 +945,21 @@ describe('Worksheet', () => {
       expect(ws.getColumn(1).values[1048000]).to.equal(1048000)
     })
 
+    it('takes no time to move cells far to the right', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      for (let row = 1; row <= 3000; row++) ws.getCell(row, 16000).value = row
+
+      ws.insertRow(1, [0, '', null, false])
+      expect(ws.getRow(1).values).to.deep.equal([, 0, '', , false])
+      ws.spliceRows(1, 1)
+      ws.spliceColumns(2, 1)
+      expect(ws.getCell(3000, 15999).value).to.equal(3000)
+      expect(ws.getCell(3000, 16000).value).to.be.null()
+      ws.spliceColumns(2, 0, [], [])
+      expect(ws.getCell(3000, 16001).value).to.equal(3000)
+      expect(ws.findCell(3000, 15999)).to.be.undefined()
+    })
+
     it('moves and copies rows without the cells that are not there', () => {
       const ws = new Excel.Workbook().addWorksheet()
       for (let row = 1; row <= 100; row++) {
