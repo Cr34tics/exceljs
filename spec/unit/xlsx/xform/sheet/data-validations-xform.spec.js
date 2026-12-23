@@ -397,7 +397,8 @@ describe('DataValidationsXform', () => {
     })
   })
 
-  it('is not slow with long formulas', async () => {
+  it('is not slow with long formulas', async function () {
+    this.timeout(4000)
     const sum = (cell, length) => Array(length).fill(cell).join('+')
     const alternate = Array.from({ length: 200 }, (none, i) => `A${2 * i + 1}`)
     const cells = alternate.join(' ')

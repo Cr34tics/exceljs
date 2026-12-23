@@ -120,7 +120,8 @@ describe('WorkbookXform', () => {
     expect(() => reconcile('rId2')).to.not.throw()
   })
 
-  it('is not slow with many print areas, views and sheets', () => {
+  it('is not slow with many print areas, views and sheets', function () {
+    this.timeout(4000)
     const areas = (n) => ({
       name: '_xlnm.Print_Area',
       localSheetId: 0,

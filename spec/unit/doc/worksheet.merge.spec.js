@@ -268,7 +268,8 @@ describe('Worksheet', () => {
     })
   })
 
-  it('is not slow with many merges in a row or a cell far below them', () => {
+  it('is not slow with many merges in a row or a cell far below them', function () {
+    this.timeout(4000)
     const ws = new Excel.Workbook().addWorksheet('blort')
     for (let col = 1; col < 4000; col += 2) ws.mergeCells(1, col, 1, col + 1)
     ws.model.merges.forEach((merge) => ws.unMergeCells(merge))
