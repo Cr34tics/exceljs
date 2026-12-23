@@ -373,6 +373,28 @@ describe('DataValidationsXform', () => {
     await expectLast()
   })
 
+  it('keeps a cell that has the validation of a changed range', async () => {
+    const validation = { type: 'custom', formulae: ['1'] }
+    const other = { type: 'custom', formulae: ['2'] }
+    const model = { 'A1:A3': validation, A4: validation, 'A4:B9': other }
+    const dv = new DataValidations(model)
+    dv.remove('A1')
+    expect(dv.find('A4')).to.equal(validation)
+
+    const saved = new DataValidations(await read(...write(model)))
+    expect(saved.find('A3').formulae).to.deep.equal(['1'])
+    expect(saved.find('A4').formulae).to.deep.equal(['1'])
+    expect(saved.find('A5').formulae).to.deep.equal(['2'])
+  })
+
+  it('joins a cell from a program with those before a large range', async () => {
+    const large = custom('F1:F200000', '1')
+    const model = await read(custom('A1:A3', 'D1'), large)
+    new DataValidations(model).add('A4', model.A3)
+
+    expect(write(model)).to.deep.equal([custom('A1:A4', 'D1'), large])
+  })
+
   it('takes the formulas that a program gives as they read', async () => {
     const model = await read(custom('A2:A3', 'D2'))
     const dv = new DataValidations(model)
