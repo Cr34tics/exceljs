@@ -647,6 +647,24 @@ describe('Worksheet', () => {
       expect(ws.getCell('XFD1005').master).to.equal(ws.getCell('A1005'))
     })
 
+    it('takes no time to use the cells beside many others or take them off', () => {
+      ws = wb.addWorksheet('many')
+      const mergeCells = []
+      for (let row = 1; row <= 20000; row++) {
+        ws.getCell(row, 1).value = row
+        mergeCells.push(`A${row}:B${row}`)
+      }
+      merge(0, ...mergeCells)
+
+      expect(ws.getColumn(2).values[20000]).to.equal(20000)
+      expect(ws.getColumn(3).values).to.deep.equal([])
+      mergeCells.slice(0, 10000).forEach((range) => ws.unMergeCells(range))
+      expect(ws.model.merges).to.have.lengthOf(10000)
+      ws.unMergeCells('A1:B20000')
+      expect(ws.model.merges).to.deep.equal([])
+      expect(ws.getCell('B20000').isMerged).to.be.false()
+    })
+
     it('stays a range if its rows need too much', () => {
       // 50,000 cells, but each row has 1,022 empty places before its cell
       ws.model = { ...ws.model, mergeCells: ['AMI1:AMI50000'] }

@@ -49,6 +49,32 @@ describe('Worksheet', () => {
       expect(ws.getCell('A150005').value).to.equal(5)
     }).timeout(10000)
 
+    it('inserts columns without the rows that are not there', () => {
+      ws.getCell('B1048576').value = 'last'
+      ws.spliceColumns(2, 0, ['new'], [undefined, , null, 'too'])
+
+      expect(ws.getRow(1).values).to.deep.equal([, 1, 'new'])
+      expect(ws.getCell('C4').value).to.equal('too')
+      expect(ws.getCell('D1048576').value).to.equal('last')
+      expect(ws.findRow(6)).to.be.undefined()
+      ws.spliceColumns(1, 0, [, , , , , , , 8])
+      expect(ws.findRow(7)).to.be.undefined()
+      expect(ws.findRow(8).values).to.deep.equal([, 8])
+    })
+
+    it('gives the copies of a row a style of their own', () => {
+      ws.getCell('A1').font = { size: 8 }
+      ws.getRow(1).font = { size: 9 }
+      ws.duplicateRow(1, 2, true)
+      ws.getCell('A2').font = { size: 20 }
+      ws.getRow(2).alignment = { wrapText: true }
+
+      expect(ws.getCell('A1').font.size).to.equal(9)
+      expect(ws.getCell('A3').font.size).to.equal(9)
+      expect(ws.getRow(1).alignment).to.be.undefined()
+      expect(ws.getRow(3).font.size).to.equal(9)
+    })
+
     it('takes a text for a number', () => {
       ws.spliceRows('2', '1')
       ws.duplicateRow('4')

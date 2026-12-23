@@ -43,6 +43,22 @@ describe('DataValidations', () => {
       expect(ranges).to.deep.equal(['A51:J20000'])
     })
 
+    it('finds each cell in no time if there are many ranges', () => {
+      const model = {}
+      for (let row = 1; row <= 40000; row++) {
+        model[`A${row}:B${row}`] = { type: 'whole', formulae: [row] }
+      }
+      dv = new DataValidations(model)
+
+      let found = 0
+      for (let row = 1; row <= 40000; row++) {
+        if (dv.find(`B${row}`).formulae[0] === row) found++
+      }
+      expect(found).to.equal(40000)
+      dv.add('A40000', other)
+      expect(dv.find('A40000')).to.equal(other)
+    })
+
     it('changes one cell of a small range', () => {
       dv = new DataValidations({ 'A1:B2': big })
       dv.add('B1', other)
