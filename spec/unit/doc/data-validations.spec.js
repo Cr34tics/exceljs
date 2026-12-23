@@ -73,6 +73,16 @@ describe('DataValidations', () => {
       expect(dv.model).to.deep.equal({ A1: big, B1: other, A2: big, B2: big })
     })
 
+    it('leaves the cells of a later range alone', () => {
+      dv = new DataValidations({ 'A1:B5': big, 'B5:D20': other })
+      dv.remove('A1')
+
+      expect(dv.find('B4')).to.equal(big)
+      expect(dv.find('B5')).to.equal(other)
+      dv.remove('B5')
+      expect(dv.find('B5')).to.be.undefined()
+    })
+
     it('removes one cell', () => {
       dv.remove('A1')
 

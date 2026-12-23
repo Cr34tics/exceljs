@@ -361,11 +361,16 @@ describe('DataValidationsXform', () => {
   it('keeps the last range of a model if two overlap', async () => {
     const validation = { type: 'custom', formulae: ['1'] }
     const last = { type: 'custom', formulae: ['2'] }
-    const model = await read(
-      ...write({ 'B1:C200000': validation, 'A5:B9': last }),
-    )
+    const model = { 'B1:C200000': validation, 'A5:B9': last }
+    const expectLast = async () => {
+      const saved = new DataValidations(await read(...write(model)))
+      expect(saved.find('B9').formulae).to.deep.equal(['2'])
+    }
 
-    expect(new DataValidations(model).find('B9').formulae).to.deep.equal(['2'])
+    await expectLast()
+    // what is left of the first one gets new keys
+    new DataValidations(model).remove('C1')
+    await expectLast()
   })
 
   it('takes the formulas that a program gives as they read', async () => {

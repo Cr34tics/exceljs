@@ -55,6 +55,16 @@ describe('RangeSet', () => {
     expectSame(set, [part, first])
   })
 
+  it('finds nothing after clear()', () => {
+    const range = new Range('B2:C9')
+    const set = new RangeSet([range])
+    expect(set.touching(range)).to.deep.equal([range])
+    set.clear()
+    set.add(new Range('B20:C29'))
+    expect(set.find({ row: 2, col: 2 })).to.be.undefined()
+    expect(set.touching(range)).to.deep.equal([])
+  })
+
   it('finds a range at the edges of a sheet', () => {
     const set = new RangeSet()
     const ranges = ['A1:A1048576', 'B1:XFD1', 'XFD2:XFD1048576', 'B2:C2'].map(
