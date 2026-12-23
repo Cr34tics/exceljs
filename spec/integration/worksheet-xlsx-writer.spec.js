@@ -450,6 +450,53 @@ describe('WorksheetWriter', () => {
     })
   })
 
+  it('creates rows far apart below many others in no time', () => {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const ws = wb.addWorksheet('blort')
+    for (let row = 1; row <= 60000; row++) ws.getRow(row)
+    for (let row = 120000; row <= 1048000; row += 2000) ws.getRow(row)
+
+    expect(ws.lastRow.number).to.equal(1048000)
+    expect(ws.addRow([1]).number).to.equal(1048001)
+  })
+
+  it('commits a row after many others or a large gap in no time', () => {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const ws = wb.addWorksheet('blort')
+    ws.getRow(500000).commit()
+    for (let row = 1; row <= 100000; row++) ws.addRow()
+    ws.lastRow.commit()
+
+    expect(ws.lastRow).to.be.undefined()
+    expect(ws.addRow([1]).number).to.equal(600001)
+    expect(() => ws.getRow(600000)).to.throw('Out of bounds')
+  })
+
+  it('commits no other rows if a row is committed twice', () => {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const ws = wb.addWorksheet('blort')
+    const row = ws.addRow([1])
+    row.commit()
+    const next = ws.addRow([2])
+    row.commit()
+
+    expect(ws.getRow(2)).to.equal(next)
+  })
+
+  it('goes on behind a row that it can not write', () => {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const ws = wb.addWorksheet('blort')
+    ws.addRow([1])
+    ws.addRow([2]).getCell(1).value = { sharedFormula: 'A1' }
+    const last = ws.addRow([3])
+
+    expect(() => last.commit()).to.throw()
+    expect(ws.findRow(2)).to.be.undefined()
+    expect(ws.getRow(3)).to.equal(last)
+    last.commit()
+    expect(ws.addRow([4]).number).to.equal(4)
+  })
+
   describe('Merge Cells', () => {
     it('references the same top-left value', () => {
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter()

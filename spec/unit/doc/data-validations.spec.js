@@ -43,6 +43,46 @@ describe('DataValidations', () => {
       expect(ranges).to.deep.equal(['A51:J20000'])
     })
 
+    it('finds each cell in no time if there are many ranges', () => {
+      const model = {}
+      for (let row = 1; row <= 20000; row++) {
+        model[`A${row}:B${row}`] = { type: 'whole', formulae: [row] }
+      }
+      dv = new DataValidations(model)
+
+      let found = 0
+      for (let row = 1; row <= 20000; row++) {
+        if (dv.find(`B${row}`).formulae[0] === row) found++
+      }
+      expect(found).to.equal(20000)
+
+      for (let row = 1; row <= 5000; row++) {
+        dv.add(`A${row}`, other)
+        dv.remove(`B${5000 + row}`)
+      }
+      expect(dv.find('A5000')).to.equal(other)
+      expect(dv.find('B5000').formulae).to.deep.equal([5000])
+      expect(dv.find('B10000')).to.be.undefined()
+    })
+
+    it('changes one cell of a small range', () => {
+      dv = new DataValidations({ 'A1:B2': big })
+      dv.add('B1', other)
+
+      expect(dv.find('A2')).to.equal(big)
+      expect(dv.model).to.deep.equal({ A1: big, B1: other, A2: big, B2: big })
+    })
+
+    it('leaves the cells of a later range alone', () => {
+      dv = new DataValidations({ 'A1:B5': big, 'B5:D20': other })
+      dv.remove('A1')
+
+      expect(dv.find('B4')).to.equal(big)
+      expect(dv.find('B5')).to.equal(other)
+      dv.remove('B5')
+      expect(dv.find('B5')).to.be.undefined()
+    })
+
     it('removes one cell', () => {
       dv.remove('A1')
 

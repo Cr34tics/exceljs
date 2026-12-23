@@ -8,6 +8,12 @@ const BOOK = 'xl/workbook.xml'
 // Each file has about 6 KB. With an object for each cell of the range, it takes
 // minutes or more memory than there is to load and save it.
 describe('huge ranges in a file', () => {
+  const replace = (parts, part, search, replacement) => {
+    const xml = strFromU8(parts[part])
+    expect(xml.split(search)).to.have.lengthOf(2)
+    parts[part] = strToU8(xml.split(search).join(replacement))
+  }
+
   // save a small workbook, replace something in its XML and load that
   const load = async (part, search, replacement) => {
     const workbook = new ExcelJS.Workbook()
@@ -19,9 +25,7 @@ describe('huge ranges in a file', () => {
     worksheet.mergeCells('F1:G2')
 
     const parts = unzipSync(await workbook.xlsx.writeBuffer())
-    const xml = strFromU8(parts[part])
-    expect(xml.split(search)).to.have.lengthOf(2)
-    parts[part] = strToU8(xml.split(search).join(replacement))
+    replace(parts, part, search, replacement)
 
     const loaded = new ExcelJS.Workbook()
     await loaded.xlsx.load(zipSync(parts))
@@ -140,6 +144,7 @@ describe('huge ranges in a file', () => {
     expect(workbook.definedNames.model).to.deep.equal([])
     expect(await save(workbook, BOOK)).to.not.contain('<definedName ')
   })
+
   ;[
     ['row', '<row r="5"', '<row r="4294967295"', 4294967295],
     ['merge', 'ref="F1:G2"', 'ref="F1:G1048577"', 1048577],
@@ -151,6 +156,104 @@ describe('huge ranges in a file', () => {
       expect(error.message).to.equal(
         `Row ${row} is out of bounds. Excel supports rows from 1 to 1048576`,
       )
+    })
+  })
+
+  describe('with large gaps below 60,000 rows', function () {
+    this.timeout(5000)
+    const far = []
+    for (let row = 120000; row <= 1048576; row += 1030) far.push(row)
+
+    it('loads the rows in no time', async () => {
+      const rows = far.map((row) => `<row r="${row}"/>`).join('')
+      const workbook = await load(
+        SHEET,
+        '</sheetData>',
+        `${'<row/>'.repeat(60000)}${rows}</sheetData>`,
+      )
+
+      expect(workbook.getWorksheet('s').rowCount).to.equal(1048030)
+    })
+
+    it('loads and moves the cells of a name in no time', async () => {
+      const cells = far.map((row) => `s!$A$${row}`)
+      const name = ['s!$A$1:$A$60000', ...cells].join()
+      const workbook = await load(BOOK, 's!$A$1<', `${name}<`)
+      workbook.getWorksheet('s').insertRow(1, [])
+
+      const { ranges } = workbook.definedNames.getRanges('n')
+      expect(ranges).to.have.lengthOf(1 + far.length)
+      expect(ranges).to.include('s!$A$120001')
+    })
+  })
+
+  describe('after 1,000,000 cells for all ranges', () => {
+    let workbook
+    let saved
+    before(async function () {
+      this.timeout(10000)
+      workbook = new ExcelJS.Workbook()
+      ;['one', 'two', 'three'].forEach((name) => {
+        const worksheet = workbook.addWorksheet(name)
+        worksheet.mergeCells('B1:C1')
+        worksheet.getCell('B1').value = name
+        workbook.definedNames.add(`${name}!$E$1:$F$9`, name)
+      })
+      const validation = { type: 'whole', formulae: [1, 2] }
+      workbook.getWorksheet('one').getCell('A1').dataValidation = validation
+
+      const parts = unzipSync(await workbook.xlsx.writeBuffer())
+      ;[1, 2, 3].forEach((id) => {
+        const sheet = `xl/worksheets/sheet${id}.xml`
+        replace(parts, sheet, 'Cell ref="B1:C1"', 'Cell ref="B1:C9"')
+      })
+      // the same 1,000 cells again and again, which is faster than others
+      const ranges = [...Array(1000).fill('J1:S100'), 'H1:H9']
+      const [element] = strFromU8(parts[SHEET]).match(
+        /<dataValidation .*<\/dataValidation>/,
+      )
+      const elements = ranges.map((range) => element.replace('A1', range))
+      replace(parts, SHEET, element, elements.join(''))
+
+      workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.load(zipSync(parts))
+      saved = unzipSync(await workbook.xlsx.writeBuffer())
+    })
+
+    it('keeps small merges in all worksheets', () => {
+      workbook.eachSheet((worksheet) => {
+        expect(worksheet.actualRowCount).to.equal(1)
+        expect(worksheet.getRow(9).getCell('C').value).to.equal(worksheet.name)
+      })
+    })
+
+    it('keeps small names', () => {
+      workbook.definedNames.forEach((name, { address }) => {
+        expect.fail(`${name} has an object for ${address}`)
+      })
+      const cell = workbook.getWorksheet('two').getCell('F9')
+      expect(cell.names).to.deep.equal(['two'])
+    })
+
+    it('keeps small data validations', () => {
+      const worksheet = workbook.getWorksheet('one')
+      expect(worksheet.dataValidations.model).to.include.keys('J1', 'H1:H9')
+      expect(worksheet.getCell('H9').dataValidation.type).to.equal('whole')
+    })
+
+    it('saves them', () => {
+      ;[1, 2, 3].forEach((id) => {
+        const xml = strFromU8(saved[`xl/worksheets/sheet${id}.xml`])
+        expect(xml).to.contain('<mergeCell ref="B1:C9"/>')
+      })
+      const xml = strFromU8(saved[SHEET])
+      expect(xml).to.contain('sqref="H1:H9"').and.contain('sqref="J1:S100"')
+      ;['one', 'two', 'three'].forEach((name) => {
+        const range = `${name}!$E$1:$F$9`
+        expect(strFromU8(saved[BOOK])).to.contain(
+          `<definedName name="${name}">${range}</definedName>`,
+        )
+      })
     })
   })
 })
