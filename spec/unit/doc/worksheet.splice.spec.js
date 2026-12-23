@@ -71,6 +71,8 @@ describe('Worksheet', () => {
         (address) => ws.getCell(address).font?.size,
       )
       expect(sizes).to.deep.equal([9, 9, 8, 9, 9, undefined])
+      ws.getCell('C2').font = { size: 20 }
+      expect(ws.getCell('C1').font).to.deep.equal({ size: 8 })
 
       ws.insertRow(2, [1, 2, 3], 'i')
       expect(ws.getCell('A2').font).to.deep.equal({ size: 9 })
@@ -88,6 +90,14 @@ describe('Worksheet', () => {
       expect(ws.getCell('A3').font.size).to.equal(9)
       expect(ws.getRow(1).alignment).to.be.undefined()
       expect(ws.getRow(3).font.size).to.equal(9)
+    })
+
+    it('leaves no style of a removed row in a cell that was merged', () => {
+      ws.mergeCells('B1:B3')
+      ws.getRow(1).font = { bold: true }
+      ws.spliceRows(1, 3)
+      expect(columnA()).to.deep.equal([4, 5])
+      expect(ws.getCell('B1').style).to.deep.equal({})
     })
 
     it('takes a text for a number', () => {

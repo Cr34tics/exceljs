@@ -423,7 +423,15 @@ describe('DefinedNames', () => {
     expect(cells).to.have.members(['F1', 'F2', 'F3', 'F4', 'H1'])
     expect(dn.getNames('s!D3')).to.deep.equal(['n'])
     expect(dn.getNames('s!E3')).to.deep.equal([])
+    expect(dn.getNames('D3')).to.deep.equal([])
     expect(dn.getRanges('n').ranges).to.have.members(ranges)
+
+    // cells beside a range join it in the model only
+    dn.add('s!E2:E3', 'n')
+    expect(dn.getRanges('n').ranges).to.include('s!$B$2:$E$3')
+    const [range] = dn.getMatrix('n').bigRanges
+    expect(range.range).to.equal('s!B2:D3')
+    dn.remove('s!E2:E3', 'n')
 
     dn.remove('s!C2', 'n')
     expect(dn.getNames('s!C2')).to.deep.equal([])

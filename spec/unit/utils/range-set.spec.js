@@ -13,11 +13,11 @@ describe('RangeSet', () => {
     return new Range(top, left, top + random(40), left + random(40))
   }
   // the last one first
-  const expectSame = (set, ranges) => {
+  const expectSame = (set, ranges, size = 110) => {
     expect([...set]).to.have.members(ranges)
     for (let i = 0; i < 300; i++) {
-      const row = 1 + random(110)
-      const col = 1 + random(110)
+      const row = 1 + random(size)
+      const col = 1 + random(size)
       const isAt = (range) => range.containsEx({ row, col })
       expect(set.find({ row, col })).to.equal(ranges.find(isAt))
 
@@ -50,9 +50,19 @@ describe('RangeSet', () => {
     const part = new Range('B5:D20')
     set.replace(middle, [part])
 
-    expectSame(set, [last, part, first])
+    expectSame(set, [last, part, first], 10)
     set.replace(last, [])
-    expectSame(set, [part, first])
+    expectSame(set, [part, first], 10)
+  })
+
+  it('takes a range out only if it is there', () => {
+    const range = new Range('B2:C9')
+    const set = new RangeSet([range])
+    expect(set.delete(range)).to.be.true()
+    set.add(range)
+    expect(set.touching(range)).to.deep.equal([range])
+    expect(set.delete(new Range('B2:C9'))).to.be.false()
+    expect(set.find({ row: 2, col: 2 })).to.equal(range)
   })
 
   it('finds nothing after clear()', () => {

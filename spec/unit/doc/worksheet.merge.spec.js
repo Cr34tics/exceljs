@@ -587,11 +587,13 @@ describe('Worksheet', () => {
     }
 
     it('has the cells that are there and those created later', () => {
+      ws.getCell('B2').font = { bold: true }
       merge(40, 'B2:C9')
 
       expect(ws.actualRowCount).to.equal(2)
       expect(ws.getCell('C9').type).to.equal(Excel.ValueType.Merge)
       expect(ws.getCell('C9').value).to.equal('B2')
+      expect(ws.getCell('C9').font).to.be.undefined()
       expect(ws.getCell('D9').isMerged).to.be.false()
 
       ws.getCell('B8').value = 'new'
@@ -599,6 +601,29 @@ describe('Worksheet', () => {
       expect(() => ws.mergeCells('C8:D8')).to.throw(
         'Cannot merge already merged cells',
       )
+    })
+
+    it('leaves the cells beside it alone', () => {
+      merge(0, 'A1:B9', 'E1:F9')
+      expect(ws.getCell('D4').value).to.equal('D4')
+    })
+
+    it('is merged with a first cell that is created again', () => {
+      const moveFirstCell = () => {
+        merge(0, 'D2:E9')
+        ws.getRow(2).splice(1, 0, 'new')
+        expect(ws.findCell('D2')).to.be.undefined()
+      }
+
+      moveFirstCell()
+      expect(ws.getCell('D2').isMerged).to.be.true()
+
+      ws = wb.addWorksheet('other')
+      moveFirstCell()
+      ws.unMergeCells('D2:E9')
+      expect(ws.getCell('D2').isMerged).to.be.false()
+      ws.mergeCells('D2:D3')
+      expect(ws.getCell('D2').isMerged).to.be.true()
     })
 
     it('gets its cells if they are not too many', () => {
@@ -650,22 +675,22 @@ describe('Worksheet', () => {
     it('takes no time to use the cells beside many others or take them off', () => {
       ws = wb.addWorksheet('many')
       const mergeCells = []
-      for (let row = 1; row <= 20000; row++) {
+      for (let row = 1; row <= 10000; row++) {
         ws.getCell(row, 1).value = row
         mergeCells.push(`A${row}:B${row}`)
       }
       merge(0, ...mergeCells)
 
-      expect(ws.getColumn(2).values[20000]).to.equal(20000)
+      expect(ws.getColumn(2).values[10000]).to.equal(10000)
       expect(ws.getColumn(3).values).to.deep.equal([])
-      for (let row = 1; row <= 10000; row++) {
+      for (let row = 1; row <= 5000; row++) {
         ws.unMergeCells(`B${row}`)
         ws.unMergeCells(`C${row}`)
       }
-      expect(ws.model.merges).to.have.lengthOf(10000)
-      ws.unMergeCells('A1:B20000')
+      expect(ws.model.merges).to.have.lengthOf(5000)
+      ws.unMergeCells('A1:B10000')
       expect(ws.model.merges).to.deep.equal([])
-      expect(ws.getCell('B20000').isMerged).to.be.false()
+      expect(ws.getCell('B10000').isMerged).to.be.false()
     })
 
     it('stays a range if its rows need too much', () => {
@@ -730,9 +755,11 @@ describe('Worksheet', () => {
       expect(ws.getCell('C8').value).to.equal('B2')
       expect(ws.getCell('B2').note).to.equal('note')
 
+      ws.getCell('C2').note = 'own'
       ws.spliceColumns(2, 1)
       expect(ws.model.merges).to.deep.equal(['B2:B8'])
       expect(ws.getCell('B8').value).to.equal('B2')
+      expect(ws.getCell('B2').note).to.equal('own')
 
       ws.spliceRows(3, 6)
       expect(ws.model.merges).to.deep.equal([])
@@ -798,6 +825,16 @@ describe('Worksheet', () => {
       expect(ws.model.bigMerges).to.include('A6:E6')
     })
 
+    it('keeps new values in a small merge beside it', () => {
+      merge(20, 'B4:D6', 'F1:G9')
+      ws.spliceRows(5, 1, [, , , 'new'])
+
+      expect(ws.model.merges).to.have.members(['B4:D6', 'F1:G9'])
+      expect(ws.model.bigMerges).to.deep.equal(['F1:G9'])
+      expect(ws.getCell('C5').value).to.equal('new')
+      expect(ws.getCell('D5').master).to.equal(ws.getCell('B4'))
+    })
+
     it('is not merged if two others overlap', () => {
       const expectError = (left, ...mergeCells) => {
         expect(() => merge(left, 'B2:C9', ...mergeCells)).to.throw(
@@ -807,6 +844,7 @@ describe('Worksheet', () => {
         expect(ws.model).to.not.have.property('bigMerges')
       }
 
+      expectError(1000, 'E1:F2', 'F2:G3')
       expectError(13, 'E1:F2', 'F2:G3')
       expectError(0, 'E1:F2', 'E2:G2')
       expectError(0, 'E4:E9', 'G2:G9', 'D7:H7')

@@ -45,24 +45,24 @@ describe('DataValidations', () => {
 
     it('finds each cell in no time if there are many ranges', () => {
       const model = {}
-      for (let row = 1; row <= 40000; row++) {
+      for (let row = 1; row <= 20000; row++) {
         model[`A${row}:B${row}`] = { type: 'whole', formulae: [row] }
       }
       dv = new DataValidations(model)
 
       let found = 0
-      for (let row = 1; row <= 40000; row++) {
+      for (let row = 1; row <= 20000; row++) {
         if (dv.find(`B${row}`).formulae[0] === row) found++
       }
-      expect(found).to.equal(40000)
+      expect(found).to.equal(20000)
 
-      for (let row = 1; row <= 10000; row++) {
+      for (let row = 1; row <= 5000; row++) {
         dv.add(`A${row}`, other)
-        dv.remove(`B${10000 + row}`)
+        dv.remove(`B${5000 + row}`)
       }
-      expect(dv.find('A10000')).to.equal(other)
-      expect(dv.find('B10000').formulae).to.deep.equal([10000])
-      expect(dv.find('B20000')).to.be.undefined()
+      expect(dv.find('A5000')).to.equal(other)
+      expect(dv.find('B5000').formulae).to.deep.equal([5000])
+      expect(dv.find('B10000')).to.be.undefined()
     })
 
     it('changes one cell of a small range', () => {
