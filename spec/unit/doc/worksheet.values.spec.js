@@ -913,5 +913,74 @@ describe('Worksheet', () => {
       expect(ws.columnCount).to.equal(6)
       expect(ws.actualColumnCount).to.equal(4)
     })
+
+    it('does not fail for a row number with a fraction', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      const row = ws.getRow(1)
+
+      ws.getRow(3.5)
+
+      expect(ws.lastRow).to.equal(row)
+    })
+
+    it('creates rows far apart below many others in no time', () => {
+      const wb = new Excel.Workbook()
+      const ws = wb.addWorksheet()
+
+      for (let row = 1; row <= 100000; row++) ws.getRow(row)
+      for (let row = 102000; row <= 1048000; row += 2000) ws.getRow(row)
+
+      expect(ws.rowCount).to.equal(1048000)
+      expect(ws.lastRow.number).to.equal(1048000)
+    })
+
+    it('returns the values of rows far apart in no time', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      for (let row = 1; row <= 60000; row++) ws.getCell(row, 1).value = row
+      for (let row = 120000; row <= 1048000; row += 2000) {
+        ws.getCell(row, 1).value = row
+      }
+
+      expect(ws.getSheetValues()[1048000]).to.deep.equal([, 1048000])
+      expect(ws.getColumn(1).values[1048000]).to.equal(1048000)
+    })
+
+    it('takes no time to move cells far to the right', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      for (let row = 1; row <= 3000; row++) ws.getCell(row, 16000).value = row
+
+      ws.insertRow(1, [0, '', null, false])
+      expect(ws.getRow(1).values).to.deep.equal([, 0, '', , false])
+      ws.spliceRows(1, 1)
+      ws.spliceColumns(2, 1)
+      expect(ws.getCell(3000, 15999).value).to.equal(3000)
+      expect(ws.getCell(3000, 16000).value).to.be.null()
+      ws.spliceColumns(2, 0, [], [])
+      expect(ws.getCell(3000, 16001).value).to.equal(3000)
+      expect(ws.findCell(3000, 15999)).to.be.undefined()
+    })
+
+    it('moves and copies rows without the cells that are not there', () => {
+      const ws = new Excel.Workbook().addWorksheet()
+      for (let row = 1; row <= 100; row++) {
+        ws.getCell(row, 16384).value = row
+        ws.getCell(row, 3).numFmt = '0.00'
+      }
+
+      ws.insertRow(1, [])
+      ws.spliceRows(3, 1)
+      ws.duplicateRow(100, 100, true)
+      ws.insertRows(201, new Array(100).fill(['new']), 'i+')
+      expect(ws.getCell(300, 3).numFmt).to.equal('0.00')
+      expect(ws.findCell(300, 2)).to.be.undefined()
+      ws.spliceRows(201, 100)
+
+      expect(ws.rowCount).to.equal(200)
+      ;[2, 100, 200].forEach((row) => {
+        expect(ws.getCell(row, 16384).value).to.equal(row === 2 ? 1 : 100)
+        expect(ws.getCell(row, 3).numFmt).to.equal('0.00')
+        expect(ws.findCell(row, 2)).to.be.undefined()
+      })
+    })
   })
 })

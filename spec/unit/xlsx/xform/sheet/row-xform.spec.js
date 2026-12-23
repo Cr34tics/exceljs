@@ -172,4 +172,30 @@ const expectations = [
 
 describe('RowXform', () => {
   testXformHelper(expectations)
+
+  it('counts on for rows and cells without a reference', () => {
+    const xform = new RowXform()
+    const addresses = [{}, { r: '5' }, {}].map((attributes) => {
+      xform.parseOpen({ name: 'row', attributes })
+      ;[{}, { r: `D${xform.model.number}` }, {}].forEach((cell) => {
+        xform.parseOpen({ name: 'c', attributes: cell })
+        xform.parseClose('c')
+      })
+      return xform.model.cells.map((cell) => cell.address).join()
+    })
+
+    expect(addresses).to.deep.equal(['A1,D1,E1', 'A5,D5,E5', 'A6,D6,E6'])
+  })
+
+  it('takes the number of a row from its cells', () => {
+    const xform = new RowXform()
+    const numbers = ['A1', 'B4', undefined].map((r) => {
+      xform.parseOpen({ name: 'row', attributes: {} })
+      xform.parseOpen({ name: 'c', attributes: { r } })
+      xform.parseClose('c')
+      return xform.model.number
+    })
+
+    expect(numbers).to.deep.equal([1, 4, 5])
+  })
 })

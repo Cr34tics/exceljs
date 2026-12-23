@@ -297,9 +297,11 @@ describe('Workbook', () => {
       const ws = wb.addWorksheet('Data')
       wb.definedNames.add('data!A1', 'x')
       wb.definedNames.add('DATA!A2', 'x')
+      wb.definedNames.add('data!B:B', 'big')
       ws.name = 'New'
       expect(wb.definedNames.model).to.deep.equal([
         { name: 'x', ranges: ['New!$A$1:$A$2'] },
+        { name: 'big', ranges: ['New!$B$1:$B$1048576'] },
       ])
     })
 

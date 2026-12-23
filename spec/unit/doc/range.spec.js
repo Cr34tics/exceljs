@@ -385,6 +385,24 @@ describe('Range', () => {
     expect(new Range(1, 1, 2, 2, 20.26).range).to.equal("'20.26'!A1:B2")
   })
 
+  it('goes through its cells, and ends for rows above 2 ** 53', () => {
+    const cellsOf = (address) => {
+      const cells = []
+      new Range(address).forEachAddress((cell) => {
+        cells.push(cell)
+        if (cells.length > 9) throw new Error('never ends')
+      })
+      return cells
+    }
+
+    expect(cellsOf('C3:D4')).to.deep.equal(['C3', 'C4', 'D3', 'D4'])
+    expect(cellsOf('A99999999999999999999')).to.deep.equal([])
+    expect(cellsOf('A9007199254740990:A9007199254740992')).to.deep.equal([
+      'A9007199254740990',
+      'A9007199254740991',
+    ])
+  })
+
   it('detects containment', () => {
     const C3F6 = new Range('C3:F6')
 
@@ -443,5 +461,21 @@ describe('Range', () => {
     expect(otherC3F6.contains('other!$D$5')).to.be.true()
     expect(otherC3F6.contains('blort!$A$1')).to.be.false()
     expect(otherC3F6.contains('blort!$D$5')).to.be.false()
+  })
+
+  it('stays a range if it would bring all ranges over 1,000,000 cells', () => {
+    const made = { cells: 0 }
+    const staysRange = (range) => new Range(range).staysRange(made)
+
+    expect(staysRange('A1:J10001')).to.be.true()
+    for (let i = 0; i < 9; i++) {
+      expect(staysRange('A1:J10000')).to.be.false()
+    }
+    expect(staysRange('A1:A99999')).to.be.false()
+    // one cell is left
+    expect(staysRange('A1:A2')).to.be.true()
+    expect(staysRange('A1:A1')).to.be.false()
+    expect(staysRange('A1:A1')).to.be.true()
+    expect(made.cells).to.equal(1000000)
   })
 })

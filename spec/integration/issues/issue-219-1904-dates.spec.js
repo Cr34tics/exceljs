@@ -1,3 +1,6 @@
+const fs = require('fs')
+const { strFromU8, unzipSync } = require('fflate')
+
 const ExcelJS = verquire('exceljs')
 
 // this file to contain integration tests created from github issues
@@ -21,6 +24,14 @@ describe('github issues', () => {
       wb.properties.date1904 = true
       const ws = wb.addWorksheet('Sheet1')
       ws.getCell('B4').value = new Date('1904-01-01T00:00:00.000Z')
+      const dataValidation = {
+        type: 'date',
+        operator: 'between',
+        formulae: [new Date('2020-01-01T00:00:00.000Z'), 'TODAY()'],
+      }
+      ws.getCell('B5').dataValidation = dataValidation
+      ws.getCell('B6').dataValidation = dataValidation
+      ws.getCell('B7').dataValidation = { type: 'date', formulae: [] }
       return wb.xlsx
         .writeFile(TEST_XLSX_FILE_NAME)
         .then(() => {
@@ -34,6 +45,19 @@ describe('github issues', () => {
           expect(ws2.getCell('B4').value.toISOString()).to.equal(
             '1904-01-01T00:00:00.000Z',
           )
+          ;['B5', 'B6'].forEach((address) => {
+            const { formulae } = ws2.getCell(address).dataValidation
+            expect(formulae).to.deep.equal(dataValidation.formulae)
+          })
+          expect(ws2.getCell('B7').dataValidation).to.deep.equal({
+            type: 'date',
+          })
+          const xml = strFromU8(
+            unzipSync(fs.readFileSync(TEST_XLSX_FILE_NAME))[
+              'xl/worksheets/sheet1.xml'
+            ],
+          )
+          expect(xml).to.include('<formula1>42369</formula1>')
         })
     })
   })

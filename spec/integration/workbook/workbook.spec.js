@@ -147,6 +147,327 @@ describe('Workbook', () => {
           expect(wb2.modified).to.equalDate(wb.modified)
         })
     })
+    it('notes on empty cells', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getCell('A1').value = 1
+      ws.getCell('C1').note = 'first'
+      ws.getCell('B5').note = 'second'
+      ws.mergeCells('D1:E2')
+      ws.getCell('E2').note = 'third'
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(await wb.xlsx.writeBuffer())
+      const ws2 = wb2.getWorksheet('s')
+      expect(ws2.getCell('C1').note).to.equal('first')
+      expect(ws2.getCell('B5').note).to.equal('second')
+      expect(ws2.getCell('E2').note).to.equal('third')
+      expect(ws2.getCell('B5').value).to.be.null()
+    })
+
+    it('texts with a part that is empty in the file', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      const texts = [{ font: { bold: true }, text: 'one' }, { text: 'two' }]
+      ws.getCell('A1').value = { richText: texts }
+      ws.getCell('B2').note = { texts }
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      ;['xl/sharedStrings.xml', 'xl/comments1.xml'].forEach((name) => {
+        const xml = strFromU8(parts[name])
+        expect(xml).to.contain('<t>two</t>')
+        parts[name] = strToU8(xml.replace('<t>two</t>', ''))
+      })
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const wb3 = new ExcelJS.Workbook()
+      await wb3.xlsx.load(await wb2.xlsx.writeBuffer())
+      const ws3 = wb3.getWorksheet('s')
+      expect(ws3.getCell('A1').value.richText[1]).to.deep.equal({ text: '' })
+      expect(ws3.getCell('B2').note.texts[1]).to.deep.equal({ text: '' })
+    })
+
+    it('numbers that are too large for a date', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getColumn(1).numFmt = 'dd/mm/yyyy'
+      ws.getCell('A1').value = 9198765432
+      ws.getCell('A2').value = { formula: 'A1', result: 9198765432 }
+      ws.dataValidations.add('B1', {
+        type: 'date',
+        operator: 'lessThan',
+        formulae: ['9198765432'],
+      })
+
+      const buffer = await wb.xlsx.writeBuffer()
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(buffer)
+      const wb3 = new ExcelJS.Workbook()
+      await wb3.xlsx.load(await wb2.xlsx.writeBuffer())
+      ;[wb2, wb3].forEach((read) => {
+        const { model } = read.getWorksheet('s').dataValidations
+        expect(read.getWorksheet('s').getCell('A1').value).to.equal(9198765432)
+        expect(read.getWorksheet('s').getCell('A2').result).to.equal(9198765432)
+        expect(model.B1.formulae).to.deep.equal(['9198765432'])
+      })
+
+      const { Readable } = require('stream')
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+        { styles: 'cache' },
+      )
+      const values = []
+      for await (const worksheet of reader) {
+        for await (const row of worksheet) values.push(row.getCell(1).value)
+      }
+      expect(values[0]).to.equal(9198765432)
+      expect(values[1].result).to.equal(9198765432)
+    })
+
+    it('styles of empty cells with a note that are not in the file', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const SHEET = 'xl/worksheets/sheet1.xml'
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getColumn(3).numFmt = '0.00%'
+      ws.getColumn(4).width = 20
+      ws.getRow(5).numFmt = '0.0'
+      ;['C2', 'C5', 'D2'].forEach((address) => {
+        ws.getCell(address).note = 'note'
+      })
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      const xml = strFromU8(parts[SHEET])
+        .replace(/<c [^>]*>/g, '')
+        // in any order
+        .replace(/(<col [^>]*>)(<col [^>]*>)/, '$2$1')
+      parts[SHEET] = strToU8(xml)
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const numFmt = (address) => wb2.getWorksheet('s').getCell(address).numFmt
+      expect(numFmt('C2')).to.equal('0.00%')
+      expect(numFmt('C5')).to.equal('0.0')
+      expect(numFmt('D2')).to.be.undefined()
+    })
+
+    ;[
+      ['openpyxl', 'comments/comment1', 'commentsDrawing1'],
+      ['the Open XML SDK', 'comments1', 'vmldrawing'],
+    ].forEach(([program, comments, drawing]) => {
+      it(`notes and tables with absolute paths, as ${program} writes them`, async () => {
+        const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('s')
+        ws.getCell('B5').note = 'note'
+        ws.addTable({
+          name: 'T',
+          ref: 'D1',
+          columns: [{ name: 'a' }],
+          rows: [[1]],
+        })
+        const renamed = Object.entries(
+          unzipSync(await wb.xlsx.writeBuffer()),
+        ).map(([name, data]) => [
+          name.replace('comments1', comments).replace('vmlDrawing1', drawing),
+          name.endsWith('sheet1.xml.rels')
+            ? strToU8(
+                strFromU8(data)
+                  .replaceAll('"../', '"/xl/')
+                  .replace('comments1', comments)
+                  .replace('vmlDrawing1', drawing),
+              )
+            : data,
+        ])
+
+        const wb2 = new ExcelJS.Workbook()
+        await wb2.xlsx.load(zipSync(Object.fromEntries(renamed)))
+        const ws2 = wb2.getWorksheet('s')
+        expect(ws2.getCell('B5').note).to.equal('note')
+        expect(ws2.getTable('T').name).to.equal('T')
+      })
+    })
+
+    it('notes before the background and tables, as Excel wants them', async () => {
+      const { strFromU8, unzipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('s')
+      ws.getCell('B5').note = 'note'
+      ws.addBackgroundImage(wb.addImage({ base64: 'eA==', extension: 'png' }))
+      ws.addTable({
+        name: 'T',
+        ref: 'D1',
+        columns: [{ name: 'a' }],
+        rows: [[1]],
+      })
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      expect(strFromU8(parts['xl/worksheets/sheet1.xml'])).to.match(
+        /<legacyDrawing [^>]*><picture [^>]*><tableParts /,
+      )
+    })
+
+    it('ignores notes that are not on a cell', async () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('s').getCell('B5').note = 'note'
+      const parts = unzipSync(await wb.xlsx.writeBuffer())
+      const xml = strFromU8(parts['xl/comments1.xml'])
+      const comment = xml.match(/<comment .*<\/comment>/)[0]
+      const all = ['XFE1', 'C0', 'A1048577', 'A1:B2', 'XFD7']
+        .map((ref) => comment.replace('B5', ref))
+        .join('')
+      parts['xl/comments1.xml'] = strToU8(xml.replace(comment, all))
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(zipSync(parts))
+      const { rows } = wb2.getWorksheet('s').model
+      expect(
+        rows.flatMap((row) => row.cells.map((cell) => cell.address)),
+      ).to.deep.equal(['XFD7'])
+    })
+
+    describe('print areas and titles', () => {
+      const { strFromU8, strToU8, unzipSync, zipSync } = require('fflate')
+
+      // load a workbook with these names and save it again
+      const load = async (names, edit = (part, xml) => xml) => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('a')
+        wb.addWorksheet('b')
+        const parts = unzipSync(await wb.xlsx.writeBuffer())
+        ;['xl/workbook.xml', 'xl/_rels/workbook.xml.rels'].forEach((part) => {
+          const xml = strFromU8(parts[part]).replace(
+            '</sheets>',
+            () => `</sheets><definedNames>${names}</definedNames>`,
+          )
+          parts[part] = strToU8(edit(part, xml))
+        })
+        const loaded = new ExcelJS.Workbook()
+        await loaded.xlsx.load(zipSync(parts))
+        return loaded
+      }
+      const area = (range, id = 0) =>
+        `<definedName name="_xlnm.Print_Area" localSheetId="${id}">${range}</definedName>`
+      const save = async (wb) =>
+        strFromU8(unzipSync(await wb.xlsx.writeBuffer())['xl/workbook.xml'])
+          .replace(/&apos;/g, "'")
+          .match(/(?<=localSheetId="0">)[^<]*/g)
+
+      it('reads and writes areas', async () => {
+        const several = await load(area('a!$A$1:$B$2,a!$D$1'))
+        expect(several.worksheets[0].pageSetup.printArea).to.equal('A1:B2&&D1')
+        expect(await save(several)).to.deep.equal(["'a'!$A$1:$B$2,'a'!$D$1"])
+
+        // how exceljs used to write them
+        const areas = ["'a'!$A1:$B2", "'a'!$$D$1:$$E$2", "'a'!$G1:$ H2"]
+        const old = await load(areas.map((range) => area(range)).join(''))
+        expect(old.worksheets[0].pageSetup.printArea).to.equal(
+          'A1:B2&&D1:E2&&G1:H2',
+        )
+
+        const titles = await load(
+          area("'a'!$$A:$$B,'a'!$$1:$$2").replace('Area', 'Titles'),
+        )
+        const { printTitlesRow, printTitlesColumn } =
+          titles.worksheets[0].pageSetup
+        expect([printTitlesColumn, printTitlesRow]).to.deep.equal([
+          'A:B',
+          '1:2',
+        ])
+
+        const columns = await load(area('a!$A:$C,a!$1:$3'))
+        expect(columns.worksheets[0].pageSetup.printArea).to.equal('A:C&&1:3')
+        expect(await save(columns)).to.deep.equal(["'a'!$A:$C,'a'!$1:$3"])
+
+        const deleted = await load(area('a!$A$1:$B$2,a!#REF!,#REF!'))
+        expect(deleted.worksheets[0].pageSetup.printArea).to.equal('A1:B2')
+
+        const twice = await load(area(' a!$A$1:a!$B$2 '))
+        expect(twice.worksheets[0].pageSetup.printArea).to.equal('A1:B2')
+      })
+
+      it('leaves out what is not an area', async () => {
+        const ranges = [
+          '',
+          'a!$A$1:$XFE$1',
+          'a!#REF!',
+          'OFFSET(a!$A$1,0,0,5,5)',
+          'a!$A$1:MyRange',
+          'a!$A$1:a!$B$2+a!$C$1',
+          'AB12C',
+          'a!$A$1,MyRange',
+          'a!a1:b2',
+        ]
+        const loaded = await Promise.all(
+          ranges.map((range) => load(area(range))),
+        )
+        loaded.forEach((wb) => {
+          expect(wb.worksheets[0].pageSetup.printArea).to.be.undefined()
+        })
+      })
+
+      it('finds the worksheet behind a chart sheet', async () => {
+        const wb = await load(area('b!$A$1:$B$2', 2), (part, xml) =>
+          xml
+            .replace(
+              '<sheets>',
+              '<bookViews><workbookView firstSheet="1" activeTab="2"/></bookViews><sheets><sheet name="chart" sheetId="9" r:id="rId99"/>',
+            )
+            .replace(
+              '</Relationships>',
+              '<Relationship Id="rId99" Type="chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>',
+            ),
+        )
+        expect(
+          wb.worksheets.map(({ name, pageSetup }) => [
+            name,
+            pageSetup.printArea,
+          ]),
+        ).to.deep.equal([
+          ['a', undefined],
+          ['b', 'A1:B2'],
+        ])
+        const [{ firstSheet, activeTab }] = wb.views
+        expect([firstSheet, activeTab]).to.deep.equal([0, 1])
+      })
+
+      it('writes one row or column and dollar signs', async () => {
+        const wb = new ExcelJS.Workbook()
+        const { pageSetup } = wb.addWorksheet("it's")
+        pageSetup.printArea = '$a$1:$B$2'
+        pageSetup.printTitlesRow = '1'
+        pageSetup.printTitlesColumn = '$A:$B'
+
+        expect(await save(wb)).to.deep.equal([
+          "'it''s'!$A$1:$B$2",
+          "'it''s'!$A:$B,'it''s'!$1:$1",
+        ])
+      })
+
+      it('writes the sheet name once', async () => {
+        const wb = new ExcelJS.Workbook()
+        const { pageSetup } = wb.addWorksheet('a,!')
+        pageSetup.printArea = "'a,!'!A1:B2&&'a,!'!D1,"
+        pageSetup.printTitlesRow = "'a,!'!$1:$2"
+
+        expect(await save(wb)).to.deep.equal([
+          "'a,!'!$A$1:$B$2,'a,!'!$D$1",
+          "'a,!'!$1:$2",
+        ])
+
+        // also if it is there on both sides
+        pageSetup.printArea = "'a,!'!A1:'a,!'!B2"
+        pageSetup.printTitlesRow = "'a,!'!1:'a,!'!2"
+        expect(await save(wb)).to.deep.equal(["'a,!'!$A$1:$B$2", "'a,!'!$1:$2"])
+      })
+
+      it('writes no name without an area', async () => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('a').pageSetup.printArea = ' && '
+        expect(await save(wb)).to.be.null()
+      })
+    })
+
     it('printTitlesRow', () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('printHeader')
