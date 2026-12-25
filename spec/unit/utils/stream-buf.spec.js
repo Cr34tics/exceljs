@@ -27,6 +27,19 @@ describe('StreamBuf', () => {
     expect(chunk.toString('UTF8')).to.equal('Hello, World!')
   })
 
+  it('gives its content in pieces', () => {
+    const text = Array.from({ length: 500 }, (_, i) => `${i},`).join('')
+    ;[1, 7, 64, 100, 5000].forEach((size) => {
+      const stream = new StreamBuf({ bufSize: 64 })
+      stream.write(text.slice(0, 700))
+      stream.write(text.slice(700))
+      const count = Math.ceil(text.length / size)
+      const pieces = Array.from({ length: count }, () => stream.read(size))
+      expect(stream.read(size), `${size}`).to.be.null()
+      expect(Buffer.concat(pieces).toString(), `${size}`).to.equal(text)
+    })
+  })
+
   it('signals end', (done) => {
     const stream = new StreamBuf()
     stream.on('finish', () => {

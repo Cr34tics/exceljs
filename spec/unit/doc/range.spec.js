@@ -463,6 +463,10 @@ describe('Range', () => {
     expect(otherC3F6.contains('blort!$D$5')).to.be.false()
   })
 
+  it('keeps the sheet name given after two corners', () => {
+    expect(new Range('A1', 'B2', 'other').range).to.equal('other!A1:B2')
+  })
+
   it('stays a range if it would bring all ranges over 1,000,000 cells', () => {
     const made = { cells: 0 }
     const staysRange = (range) => new Range(range).staysRange(made)
