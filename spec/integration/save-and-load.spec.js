@@ -11,6 +11,8 @@ const Range = verquire('doc/range')
 const Enums = verquire('doc/enums')
 const TableColumnXform = verquire('xlsx/xform/table/table-column-xform')
 const NumFmtXform = verquire('xlsx/xform/style/numfmt-xform')
+const VmlNotesXform = verquire('xlsx/xform/comment/vml-notes-xform')
+const { slideFormula } = verquire('utils/shared-formula')
 
 // What a save or load lost or changed
 describe('Saving and loading', () => {
@@ -26,13 +28,18 @@ describe('Saving and loading', () => {
   }
 
   // fill(ws, wb) gets the worksheet of a streaming writer
-  async function stream(fill) {
-    const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
+  async function stream(fill, options) {
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter(options)
     const ws = wb.addWorksheet('sheet')
     fill(ws, wb)
     ws.commit()
     await wb.commit()
     return wb.stream.read()
+  }
+
+  const sheetOf = (buffer) => {
+    const files = unzipSync(buffer)
+    return strFromU8(files['xl/worksheets/sheet1.xml'])
   }
 
   const saveAndLoad = async (wb) => load(await wb.xlsx.writeBuffer())
@@ -48,6 +55,86 @@ describe('Saving and loading', () => {
   }
 
   const loadEdited = async (...args) => load(await saveEdited(...args))
+
+  // What other programs read in the XML of a sheet: a cell that shares a formula has the
+  // index of it, and is in its range, which starts at the first one. (load() doesn't need
+  // the range.)
+  const formulasIn = (xml) => {
+    const formulas = {}
+    const groups = {}
+    const cells = /<c r="(\w+)"[^>]*><f([^>]*?)(?:\/>|>(.*?)<\/f>)/g
+    for (const [, address, attributes, text] of xml.matchAll(cells)) {
+      const [, ref] = / ref="(.*?)"/.exec(attributes) || []
+      const [, si] = / si="(.*?)"/.exec(attributes) || []
+      const own = { text, address, range: ref && new Range(ref) }
+      const first = si && !ref ? groups[si] : own
+      if (si) groups[si] = first
+      if (ref) expect(own.range.tl).to.equal(address)
+      expect(first.range?.contains(address)).to.equal(si || ref ? true : ref)
+      formulas[address] = slideFormula(first.text, first.address, address)
+    }
+    return formulas
+  }
+
+  // as the libraries for it do, with the own enumerable properties only
+  const cloneDeep = (item, clones = new Map()) => {
+    if (!item || typeof item !== 'object') return item
+    if (item instanceof Date) return new Date(item)
+    if (clones.has(item)) return clones.get(item)
+    const clone = Array.isArray(item)
+      ? []
+      : Object.create(Object.getPrototypeOf(item))
+    clones.set(item, clone)
+    if (item instanceof WeakMap) return {}
+    if (item instanceof Set || item instanceof Map) {
+      const copy = new item.constructor()
+      clones.set(item, copy)
+      item.forEach((value, key) => {
+        if (item instanceof Set) copy.add(cloneDeep(value, clones))
+        else copy.set(key, cloneDeep(value, clones))
+      })
+      return copy
+    }
+    Object.keys(item).forEach((key) => {
+      clone[key] = cloneDeep(item[key], clones)
+    })
+    return clone
+  }
+
+  // as Vue has it: also for each object that a method or a property returns
+  const inProxy = (root, { isNew } = {}) => {
+    const proxies = new WeakMap()
+    const items = new WeakMap()
+    const itemOf = (proxy) => items.get(proxy) || proxy
+    // (the methods of sets and maps get the item, but those of a class the proxy)
+    const get = (target, key, receiver) => {
+      const type = [Set, Map].find((list) => target instanceof list)
+      if (!type || !Object.hasOwn(type.prototype, key)) {
+        return proxyOf(Reflect.get(target, key, receiver))
+      }
+      if (key === 'size') return target.size
+      if (key === 'forEach') {
+        return (callback) =>
+          target.forEach((...args) => callback(...args.map(proxyOf)))
+      }
+      return (...args) => {
+        const result = target[key](...args.map(itemOf))
+        const isIterator = typeof result?.next === 'function'
+        return isIterator ? [...result].map(proxyOf).values() : proxyOf(result)
+      }
+    }
+    const proxyOf = (item) => {
+      const type = Object.prototype.toString.call(item)
+      if (!/^\[object (Object|Array|Set|Map)\]$/.test(type)) return item
+      if (isNew || !proxies.has(item)) {
+        const proxy = new Proxy(item, { get })
+        items.set(proxy, item)
+        proxies.set(item, proxy)
+      }
+      return proxies.get(item)
+    }
+    return proxyOf(root)
+  }
 
   describe('images', () => {
     const PLANS = [
@@ -211,6 +298,67 @@ describe('Saving and loading', () => {
       expect(ws.getCell('A2').font).to.deep.equal({ bold: true })
     })
 
+    it('keeps the values of cells when only styles change', () => {
+      const table = addTable(ws, 'A1')
+      const values = ['x', 99, { formula: 'A2*2' }]
+      const cells = ['A1', 'A2', 'B2'].map((address) => ws.getCell(address))
+      cells.forEach((cell, i) => {
+        cell.value = values[i]
+      })
+      const style = { numFmt: '0.00' }
+      table.getColumn(0).style = style
+      table.getColumn(1).style = style
+      table.commit()
+
+      expect(cells.map((cell) => cell.value)).to.deep.equal(values)
+      expect(cells.map((cell) => cell.numFmt)).to.deep.equal(
+        Array(3).fill('0.00'),
+      )
+
+      // (any other change writes the table again)
+      table.getColumn(0).style = {}
+      table.addRow([3, 4])
+      table.commit()
+      expect(cells.map((cell) => cell.value)).to.deep.equal(['a', 1, 2])
+      expect(cells[0].style).to.deep.equal({})
+    })
+
+    it('leaves the style of a row or column to a cell below the table', () => {
+      const font = { bold: true }
+      ws.getColumn(1).numFmt = '0.00'
+      ws.getRow(3).font = font
+      const table = ws.addTable({
+        name: 'old',
+        ref: 'A1',
+        columns: [{ name: 'a', style: { numFmt: '0.00', font } }],
+        rows: [[1], [2]],
+      })
+      table.removeRows(1)
+      table.commit()
+
+      expect(ws.getCell('A3').style).to.deep.equal({ numFmt: '0.00', font })
+    })
+
+    it('changes the tables of a copied sheet', () => {
+      addTable(ws, 'A1')
+      const copy = wb.addWorksheet('copy')
+      copy.model = { ...ws.model, name: 'copy' }
+      const table = copy.getTable('old')
+      table.getColumn(0).style = { numFmt: '0.00' }
+      table.commit()
+      expect(copy.getCell('A2').numFmt).to.equal('0.00')
+
+      table.addRow([3, 4])
+      table.commit()
+      table.name = 'new'
+      expect(copy.getTable('new')).to.equal(table)
+      expect(copy.getTable('old')).to.be.undefined()
+      expect(copy.getCell('B3').value).to.equal(4)
+      expect(copy.getCell('B4').formula).to.equal('SUBTOTAL(109,new[b])')
+      expect(ws.getCell('B3').formula).to.equal('SUBTOTAL(109,old[b])')
+      expect(ws.getCell('A2').numFmt).to.be.undefined()
+    })
+
     it('takes the old style of a column away', () => {
       const style = { font: { bold: true }, numFmt: '0.0' }
       const fill = { type: 'pattern', pattern: 'solid' }
@@ -293,6 +441,14 @@ describe('Saving and loading', () => {
       expect(table.getColumn(0).style).to.equal(style)
     })
 
+    it('gives the tables of a file as JSON', async () => {
+      addTable(ws, 'A1')
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      const [json] = JSON.parse(JSON.stringify(ws2.getTables()))
+
+      expect(json.table.name).to.equal('old')
+    })
+
     it('reads a formula that comes in parts', () => {
       const xform = new TableColumnXform()
       xform.parseOpen({ name: 'tableColumn', attributes: { name: 'a' } })
@@ -338,6 +494,27 @@ describe('Saving and loading', () => {
       expect(xml).to.match(
         /<calculatedColumnFormula>[^<]*<\/calculatedColumnFormula><totalsRowFormula>/,
       )
+    })
+
+    it('has an array formula in the totals row', async () => {
+      const { column } = addTable(ws, 'A1').getColumn(1)
+      Object.assign(column, {
+        totalsRowFunction: 'custom',
+        totalsRowFormula: 'SUM(B2:B2*2)',
+        totalsRowFormulaIsArray: true,
+        totalsRowResult: 4,
+      })
+      ws.getTable('old').ref = 'D5'
+      ws.getTable('old').commit()
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      const total = { formula: 'SUM(B2:B2*2)', result: 4 }
+      ;[ws, ws2].forEach((sheet) => {
+        expect(sheet.getCell('E7').value).to.deep.equal({
+          ...total,
+          shareType: 'array',
+          ref: 'E7',
+        })
+      })
     })
 
     it('writes the formula of a total only if it is a custom one', async () => {
@@ -392,6 +569,24 @@ describe('Saving and loading', () => {
       })
     })
 
+    it('keeps the keys of columns that are set again without one', () => {
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+      const CHANGES = [
+        (columns) => columns.map((column) => ({ ...column, width: 20 })),
+        () => [{ width: 20 }, { width: 20 }],
+        () => [{ width: 20 }],
+      ]
+      const sheets = [new ExcelJS.Workbook(), writer]
+      sheets.forEach((wb) => {
+        CHANGES.forEach((change, i) => {
+          const sheet = wb.addWorksheet(`sheet${i}`)
+          sheet.columns = [{ key: 'a' }, { key: 'b' }]
+          sheet.columns = change(sheet.columns)
+          expect(sheet.addRow({ a: 1, b: 2 }).values).to.deep.equal([, 1, 2])
+        })
+      })
+    })
+
     it('has no more columns than those that were added', () => {
       ws.columns = [{ key: 'a', width: 5 }, { key: 'b' }]
       ws.addRow([1, 2])
@@ -406,6 +601,7 @@ describe('Saving and loading', () => {
       ws.columns = [{ key: 'a' }, { key: 'b' }, { key: 'c' }]
       ws.addRow([1, 2, 3])
       ws.spliceColumns(1, 2)
+      ws.getRow(1).font = { bold: true }
       expect(ws.columns.map(({ key }) => key)).to.deep.equal(['c'])
       expect(ws.columnCount).to.equal(1)
       expect(ws.lastColumn.key).to.equal('c')
@@ -416,6 +612,67 @@ describe('Saving and loading', () => {
       ws.spliceColumns(5, 2)
       expect(ws.columnCount).to.equal(2)
       expect(ws.columns).to.have.length(2)
+    })
+
+    ;[
+      ['value', 'text'],
+      ['note', 'text'],
+      ['numFmt', '0.00'],
+    ].forEach(([key, value]) => {
+      it(`keeps the ${key} of a cell after it was the last one`, async () => {
+        ws.addRow([1, 2, 3])
+        const cell = ws.getCell('C1')
+        ws.spliceColumns(1, 1)
+        cell[key] = value
+        expect(ws.getCell('C1')).to.equal(cell)
+        const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+        expect(ws2.getCell('C1')[key]).to.equal(value)
+      })
+    })
+
+    it('keeps the settings of a column after it was the last one', async () => {
+      ws.addRow([1, 2, 3])
+      const column = ws.getColumn(3)
+      ws.spliceColumns(3, 1)
+      expect(ws.columnCount).to.equal(2)
+      column.values = ['new']
+      Object.assign(column, { key: 'c', width: 40, hidden: true })
+      expect(ws.getColumn('c')).to.equal(column)
+      expect(ws.columns).to.have.lengthOf(3)
+      const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+      const { width, hidden } = ws2.getColumn(3)
+      expect([width, hidden]).to.deep.equal([40, true])
+    })
+
+    it('are not slow to count after some are removed', () => {
+      const row = ws.addRow(Array(5000).fill(1))
+      ws.spliceColumns(1, 1)
+      let sum = 0
+      for (let i = 0; i < 200000; i++) sum += row.cellCount
+      expect(sum).to.equal(4999 * 200000)
+    })
+
+    it('are the same list until it changes', () => {
+      ws.columns = [{ key: 'a' }, { key: 'b' }, { key: 'c' }]
+      ws.spliceColumns(1, 1)
+      expect(ws.columns).to.have.length(2)
+      expect(ws.columns).to.equal(ws.columns)
+      ws.spliceColumns(1, 1)
+      expect(ws.columns.map(({ key }) => key)).to.deep.equal(['c'])
+      ws.getColumn(2).width = 5
+      expect(ws.columns.map(({ width }) => width)).to.deep.equal([9, 5])
+    })
+
+    it('moves no empty cell over the edge of the sheet', () => {
+      ws.getCell('XFD2').font = { bold: true }
+      ws.spliceColumns(1, 0, ['x'])
+      expect(ws.getCell('XFD2').value).to.equal(null)
+      ws.getRow(2).splice(1, 0, 'y')
+      expect(ws.getColumn(1).values).to.deep.equal([, 'x', 'y'])
+
+      ws.getCell('XFD2').value = 'last'
+      expect(() => ws.spliceColumns(1, 0, [])).to.throw('16385')
+      expect(() => ws.getRow(2).splice(1, 0, 'z')).to.throw('16385')
     })
 
     it('unmerges the cells below one that is gone', async () => {
@@ -528,6 +785,221 @@ describe('Saving and loading', () => {
       expect(row.cellCount).to.equal(0)
     })
 
+    it('gives a removed cell the style of its row and column', () => {
+      ws.getColumn(3).numFmt = '0.00'
+      const row = ws.addRow([1, 2, 3])
+      row.splice(2, 2)
+      row.font = { bold: true }
+      expect(row.cellCount).to.equal(1)
+      row.getCell(3)
+      expect(row.cellCount).to.equal(3)
+      row.getCell(3).value = 9
+      expect(row.getCell(3).style).to.deep.equal({
+        font: { bold: true },
+        numFmt: '0.00',
+      })
+    })
+
+    it('has no removed cells in its rows, copies and file', async () => {
+      const row = ws.addRow([1, 2, 3])
+      row.splice(2, 2)
+      const columns = []
+      row.eachCell({ includeEmpty: true }, (cell, col) => columns.push(col))
+      expect(columns).to.deep.equal([1])
+      expect(row.model.cells).to.have.length(1)
+      ws.duplicateRow(7, 1, true)
+      ws.insertRow(9, ['x'], 'i+')
+      ws.insertRow(1, ['x'])
+      expect(ws.getRow(8).cellCount).to.equal(1)
+      const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+      ;[ws, ws2].forEach((sheet) => {
+        expect([sheet.rowCount, sheet.columnCount]).to.deep.equal([10, 1])
+      })
+    })
+
+    it('does not move removed cells of a long row', () => {
+      const row = ws.getRow(1)
+      row.getCell(1200).value = 'last'
+      row.getCell(1500).value = 'x'
+      row.splice(1400, 200)
+      row.splice(1, 0, 'new')
+      expect(row.cellCount).to.equal(1201)
+      expect(row.getCell(1201).value).to.equal('last')
+    })
+
+    it('moves no row if there is no place for the new ones', () => {
+      const splice = () => ws.spliceRows(1048576, 0, ['a'], ['b'])
+      expect(splice).to.throw('Row 1048577 is out of bounds')
+      expect(ws.rowCount).to.equal(6)
+    })
+
+    it('keeps the first cell of a merge beside merged columns', async () => {
+      ws.mergeCells('C1:D3')
+      ws.mergeCells('H:H')
+      ws.getRow(1).splice(1, 0, 'new')
+      ws.getCell('D2').value = 'later'
+      const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+      ;[ws, ws2].forEach((sheet) => {
+        expect(sheet.getCell('C1').value).to.equal('later')
+        expect(sheet.getCell('D3').master.address).to.equal('C1')
+      })
+    })
+
+    const STAYING = {
+      'one that is removed': ['C2:C4', (sheet) => sheet.spliceColumns(1, 1)],
+      'two for one': ['E2:F3', (sheet) => sheet.spliceColumns(2, 2, ['x'])],
+      'one that its row loses': [
+        'C2:F2',
+        (sheet) => sheet.getRow(2).splice(1, 1),
+      ],
+      'its first one, in one row': [
+        'C2:C4',
+        (sheet) => sheet.getRow(2).splice(3, 1),
+      ],
+      'all of them, in one row': [
+        'C2:E4',
+        (sheet) => sheet.getRow(2).splice(3, 3),
+      ],
+    }
+    Object.entries(STAYING).forEach(([title, [merge, splice]]) => {
+      it(`keeps the last cells merged without ${title}`, async () => {
+        ws.mergeCells(merge)
+        splice(ws)
+        const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+        ;[ws, ws2].forEach((sheet) => {
+          expect(sheet.model.merges).to.deep.equal([merge])
+        })
+      })
+    })
+
+    it('leaves cells at the end in a merge over several rows', async () => {
+      ws.getCell('B2').value = 'x'
+      ws.mergeCells('B2:D4')
+      ws.getRow(2).splice(3, 1)
+      expect(ws.getCell('B2').value).to.equal('x')
+      ws.getCell('D2').value = 'y'
+      const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+      ;[ws, ws2].forEach((sheet) => {
+        expect(sheet.getCell('B2').value).to.equal('y')
+        expect(sheet.getCell('D2').master.address).to.equal('B2')
+        expect(sheet.model.merges).to.deep.equal(['B2:D4'])
+      })
+    })
+
+    // (rows of different lengths lose their last cells at different places)
+    ;[
+      ['F1', 'A1:D2'],
+      ['F2', 'A1:D2'],
+      ['A4', 'A1:C2'],
+    ].forEach(([address, merge]) => {
+      it(`spliceColumns() leaves ${merge} merged with a value in ${address}`, async () => {
+        ws.mergeCells('A1:D2')
+        ws.getCell(address).value = 'x'
+        ws.spliceColumns(2, 1)
+        ws.getCell('D1').value = 'D1'
+        ws.getCell('D2').value = 'D2'
+        const [ws2] = (await saveAndLoad(ws.workbook)).worksheets
+        expect(ws2.model.merges).to.deep.equal([merge])
+        ;['A1', 'D1', 'D2'].forEach((ref) => {
+          expect(ws2.getCell(ref).value).to.equal(ws.getCell(ref).value)
+        })
+      })
+    })
+
+    const date = new Date(Date.UTC(2026, 0, 1))
+    const link = { text: 'l', hyperlink: 'https://example.com/' }
+    const setRow = (cells) => (sheet) => {
+      sheet.getRow(2).values = cells
+    }
+    const CROSSED = {
+      'the values of a row': [setRow(['a', 'b', 'c']), 'A1:C1'],
+      'a value in the last column': [setRow([null, null, 'c', 'd']), 'A1:B4'],
+      'a value in the first column': [setRow([0]), 'A1:C1'],
+      'a row that is inserted': [(sheet) => sheet.insertRow(3, ['x']), 'A1:C2'],
+      'a row that is replaced': [
+        (sheet) => sheet.spliceRows(2, 1, ['x']),
+        'A1:C1',
+      ],
+      'a value in a copied row': [
+        (sheet) => {
+          sheet.duplicateRow(1, 1)
+          sheet.getCell('B2').value = 'x'
+        },
+        'A1:A4',
+      ],
+      'the same value again': [setRow(['title', null, '']), 'A1:C4'],
+      'the same date again': [setRow([date]), 'A1:C4', date],
+      'the same link again': [setRow([link]), 'A1:C4', link],
+      'another link': [setRow([{ ...link, text: 'm' }]), 'A1:C1', link],
+      'its own values': [
+        (sheet) => {
+          const row = sheet.getRow(2)
+          setRow(row.values)(sheet)
+        },
+        'A1:C4',
+        { formula: 'E1', result: 5 },
+      ],
+      'a value in whole columns': [setRow(['a']), 'A1:C1', 'title', 'A:C'],
+    }
+    Object.entries(CROSSED).forEach(
+      ([title, [change, merge, value = 'title', range = 'A1:C4']]) => {
+        it(`writes the part of a merge without ${title}`, async () => {
+          ws.mergeCells(range)
+          ws.getCell('A1').value = value
+          change(ws)
+          const copy = ws.workbook.addWorksheet('copy')
+          copy.model = { ...ws.model, id: copy.id, name: 'copy' }
+          const { worksheets } = await saveAndLoad(ws.workbook)
+          ;[copy, ...worksheets].forEach((sheet) => {
+            expect(sheet.model.merges).to.deep.equal([merge])
+            ws.eachRow((row) => {
+              row.eachCell({ includeEmpty: true }, (cell) => {
+                const { address, isMerged } = cell
+                if (isMerged || !cell.value) return
+                if (new Range(merge).contains(address)) return
+                expect(sheet.getCell(address).value).to.deep.equal(cell.value)
+              })
+            })
+          })
+        })
+      },
+    )
+
+    const CUTS = [
+      [[2, 1], ['title', 'title', 'd', 'e'], ['A1:B1']],
+      [[3, 1], ['title', 'title', 'd', 'e'], ['A1:B1']],
+      [[2, 2], ['title', 'd', 'e'], []],
+      [[2, 9], ['title'], []],
+      [[2, 0, 'x'], ['title', 'x', , , 'd', 'e'], []],
+      [[2, 2, 'x'], ['title', 'x', 'd', 'e'], []],
+    ]
+    CUTS.forEach(([args, expected, merges]) => {
+      it(`keeps the value of a merge in splice(${args}) of its row`, async () => {
+        const splice = (sheet) => {
+          sheet.getRow(1).values = ['title', , , 'd', 'e']
+          sheet.mergeCells('A1:C1')
+          sheet.getRow(1).splice(...args)
+        }
+        splice(ws)
+        const wb2 = await saveAndLoad(ws.workbook)
+        const wb3 = await load(await stream(splice))
+        ;[ws, wb2.worksheets[0], wb3.worksheets[0]].forEach((sheet) => {
+          expect(sheet.getRow(1).values).to.deep.equal([, ...expected])
+          expect(sheet.model.merges).to.deep.equal(merges)
+        })
+        ws.mergeCells('C1:D1')
+      })
+    })
+
+    it('leaves the merges of other rows when it moves cells', () => {
+      ws.mergeCells('D1:D3')
+      ws.getRow(2).splice(1, 1)
+      expect(ws.getCell('D2').master.address).to.equal('D1')
+      ws.getRow(2).splice(1, 0, 'x')
+      ws.getCell('D2').value = 'D'
+      expect(ws.getCell('D1').value).to.equal('D')
+    })
+
     // minifying gives the classes other names
     it('keeps cells merged whatever their class is called', () => {
       ws.mergeCells('A2:B2')
@@ -597,10 +1069,84 @@ describe('Saving and loading', () => {
   })
 
   describe('streaming writer', () => {
-    const sheetOf = (buffer) => {
-      const files = unzipSync(buffer)
-      return strFromU8(files['xl/worksheets/sheet1.xml'])
-    }
+    it('shares a formula only in its range', async () => {
+      const buffer = await stream((ws) => {
+        const formula = 'K1*2'
+        ws.getCell('A1').value = { formula, shareType: 'shared', ref: 'A1:A2' }
+        ws.getRow(1).commit()
+        ;['A2', 'A3', 'B3'].forEach((address) => {
+          ws.getCell(address).value = { sharedFormula: 'A1' }
+        })
+      })
+      const path = 'xl/worksheets/sheet1.xml'
+      expect(formulasIn(strFromU8(unzipSync(buffer)[path]))).to.deep.equal({
+        ...{ A1: 'K1*2', A2: 'K2*2', A3: 'K3*2', B3: 'L3*2' },
+      })
+    })
+
+    it('copies and moves cells that share the formula of a written row', async () => {
+      const buffer = await stream((ws) => {
+        const formula = 'K1*2'
+        ws.getCell('A1').value = { formula, shareType: 'shared', ref: 'A1:C9' }
+        ws.getRow(1).commit()
+        ws.getCell('B2').value = { sharedFormula: 'A1' }
+        ws.getRow(3).model = { ...ws.getRow(2).model, number: 3 }
+        ws.getCell('C4').model = ws.getCell('B2').model
+        ws.getRow(2).splice(1, 1)
+      })
+      const B2 = 'L2*2'
+      expect(formulasIn(sheetOf(buffer))).to.deep.equal({
+        ...{ A1: 'K1*2', A2: B2, B3: B2, C4: B2 },
+      })
+    })
+
+    it('takes a model that a program has read before its row is written', async () => {
+      const buffer = await stream((ws) => {
+        const share = (formula) => {
+          ws.getCell('A1').value = {
+            formula,
+            shareType: 'shared',
+            ref: 'A1:A2',
+          }
+        }
+        share('K1*2')
+        ws.getCell('A2').value = { sharedFormula: 'A1' }
+        const { model } = ws.getCell('A2')
+        share('K1*3')
+        ws.getRow(2).commit()
+        ws.getCell('A3').model = model
+      })
+      expect(formulasIn(sheetOf(buffer))).to.deep.equal({
+        ...{ A1: 'K1*3', A2: 'K2*3', A3: 'K2*2' },
+      })
+    })
+
+    it('keeps merged columns when it splices a row', async () => {
+      const buffer = await stream((ws) => {
+        ws.mergeCells('A:C')
+        ws.getRow(1).splice(2, 1)
+      })
+      expect(sheetOf(buffer)).to.contain('<mergeCell ref="A1:C1048576"/>')
+    })
+
+    it('takes other values for cells that shared a long formula', async () => {
+      const formula = `K1${'+1'.repeat(60)}`
+      const shared = (n) => formula.replace('K1', `${'KLMN'[n]}1`)
+      const buffer = await stream((ws) => {
+        ws.getCell('A1').value = { formula }
+        ;['B1', 'C1', 'D1'].forEach((address) => {
+          ws.getCell(address).value = { sharedFormula: 'A1' }
+        })
+        ws.getRow(2).model = { ...ws.getRow(1).model, number: 2 }
+        ws.getRow(1).splice(1, 1)
+        ws.getCell('A1').value = 5
+        ws.getCell('A2').value = 5
+      })
+      expect(formulasIn(sheetOf(buffer))).to.deep.equal({
+        ...{ B1: shared(2), C1: shared(3) },
+        ...{ B2: shared(1), C2: shared(2), D2: shared(3) },
+      })
+    })
 
     it('writes the columns of a sheet without rows', async () => {
       const buffer = await stream((ws) => {
@@ -715,6 +1261,20 @@ describe('Saving and loading', () => {
       )
     })
 
+    ;[undefined, null].forEach((calcProperties) => {
+      it(`takes ${calcProperties} for no calculation properties`, async () => {
+        const buffer = await stream((ws, wb) => {
+          Object.assign(wb, { calcProperties })
+        })
+        expect((await load(buffer)).worksheets).to.have.length(1)
+
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('sheet')
+        Object.assign(wb, { calcProperties })
+        expect((await saveAndLoad(wb)).worksheets).to.have.length(1)
+      })
+    })
+
     it('removes the conditional formats that a function picks', () => {
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter()
       const sheets = [
@@ -755,6 +1315,15 @@ describe('Saving and loading', () => {
         'b',
         'c',
         'd',
+      ])
+    })
+
+    it('has a text for CSV files', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.addRow([true, false, 1.5, 'x'])
+      const { _cells: cells } = ws.getRow(1)
+      expect(cells.map((cell) => cell.toCsvString())).to.deep.equal([
+        ...['1', '0', '1.5', '"x"'],
       ])
     })
 
@@ -860,6 +1429,10 @@ describe('Saving and loading', () => {
       ['date', 'TODAY()-7', 'TODAY()-7'],
       ['date', '45000-7', '45000-7'],
       ['date', '7', new Date(Date.UTC(1900, 0, 6))],
+      ['date', 7, new Date(Date.UTC(1900, 0, 6))],
+      ['date', 46378.5, new Date(Date.UTC(2026, 11, 22, 12))],
+      ['date', 2958465, new Date(Date.UTC(9999, 11, 31))],
+      ['date', DATE.getTime(), DATE],
       ['date', '5-B1', '5-B1'],
       ['date', '100-50', '100-50'],
       ['date', 'Start Finish', 'Start Finish'],
@@ -978,7 +1551,10 @@ describe('Saving and loading', () => {
         ws.getCell(1, i + 1).alignment = { readingOrder, indent: i + 1 }
       })
       const wb2 = await loadEdited(wb, (xml) =>
-        xml.replace(/(indent="3" readingOrder=")1/, '$10'),
+        xml
+          .replace(/(indent="3" readingOrder=")1/, '$10')
+          // (white space around a number does not count)
+          .replace(/(indent="2" readingOrder=")1/, '$1 1 '),
       )
 
       const { _cells: cells } = wb2.getWorksheet('sheet').getRow(1)
@@ -1086,6 +1662,32 @@ describe('Saving and loading', () => {
         checkRest((files) => {
           files[path] = new Uint8Array()
         }))
+
+      it(`does not load a file with a cut-off ${path}`, async () => {
+        const error = await loadLinked((files) => {
+          files[path] = files[path].slice(0, files[path].length / 2)
+        }).catch((e) => e)
+        expect(error).to.be.an('error')
+      })
+    })
+
+    it('does not stream a file with cut-off texts', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addRow(['a', 'b'])
+      const buffer = await saveEdited(wb, (xml, path) =>
+        path === 'xl/sharedStrings.xml' ? xml.replace(/b<.*/s, '') : xml,
+      )
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+      )
+      const texts = []
+      const read = async () => {
+        for await (const ws of reader) {
+          for await (const row of ws) texts.push(row.values)
+        }
+      }
+      expect(await read().catch((e) => e)).to.be.an('error')
+      expect(texts).to.deep.equal([])
     })
 
     it('loads a sheet with relationships without a target', async () => {
@@ -1128,6 +1730,26 @@ describe('Saving and loading', () => {
       })
     })
 
+    it('streams a file with an empty styles.xml', async () => {
+      const wb = new ExcelJS.Workbook()
+      const cell = wb.addWorksheet('sheet').getCell('A1')
+      cell.value = 1
+      cell.font = { bold: true }
+      const buffer = await saveEdited(wb, (xml, path) =>
+        path === 'xl/styles.xml' ? '' : xml,
+      )
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([buffer]),
+        { styles: 'cache' },
+      )
+      const values = []
+      for await (const ws of reader) {
+        for await (const row of ws) values.push(row.getCell(1).value)
+      }
+
+      expect(values).to.deep.equal([1])
+    })
+
     it('streams a sheet that has its links first', async () => {
       const wb = new ExcelJS.Workbook()
       wb.addWorksheet('sheet').getCell('A1').value = {
@@ -1166,7 +1788,7 @@ describe('Saving and loading', () => {
       ;(await load(buffer)).worksheets[0].eachRow((row) => loaded.push(row))
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
         Readable.from([buffer]),
-        { sharedStrings: 'cache' },
+        { sharedStrings: 'cache', styles: 'cache' },
       )
       const streamed = []
       for await (const ws of reader) {
@@ -1227,6 +1849,21 @@ describe('Saving and loading', () => {
       )
       others.forEach((rows) => {
         expect(rows[1].model.outlineLevel).to.equal(2)
+      })
+    })
+
+    it('takes the style of a row only with customFormat', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.addRows([[1], [2]])
+      ws.getRow(1).font = { bold: true }
+      ws.getRow(2).font = { bold: true }
+      const results = await read(wb, (xml) =>
+        xml.replace(' customFormat="1"', ''),
+      )
+      results.forEach((rows) => {
+        const fonts = rows.map(({ font }) => font?.bold)
+        expect(fonts).to.deep.equal([undefined, true])
       })
     })
 
@@ -1358,6 +1995,17 @@ describe('Saving and loading', () => {
       expect(a1.note).to.be.undefined()
     })
 
+    it('makes a copy whose merges can be made again', () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.mergeCells('A1:B1')
+      const copy = wb.addWorksheet('copy')
+      copy.model = { ...ws.model, name: 'copy' }
+      copy.mergeCells('H:H')
+      copy.mergeCells('A1:B1')
+      expect(copy.model.merges).to.have.members(['A1:B1', 'H1:H1048576'])
+    })
+
     it('makes a copy with settings of its own', async () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('sheet', {
@@ -1438,6 +2086,7 @@ describe('Saving and loading', () => {
         ext: { width: 10, height: 10 },
         hyperlinks: { hyperlink: 'http://a.example' },
       })
+      const { model } = ws
       const settings = (sheet) =>
         JSON.stringify([
           sheet.dataValidations.model,
@@ -1454,6 +2103,14 @@ describe('Saving and loading', () => {
       range.ext.width = 99
       range.hyperlinks.hyperlink = 'http://b.example'
       expect(settings(ws)).to.equal(before)
+      const copies = ['b', 'c'].map((name) => {
+        const other = wb.addWorksheet(name)
+        other.model = { ...model, name }
+        return other
+      })
+      Object.assign(copies[0].getImages()[0].range.ext, { width: 99 })
+      copies[0].getImages()[0].range.hyperlinks.hyperlink = 'http://b.example'
+      expect(settings(copies[1])).to.equal(before)
       // the cells of a range still have the same one
       expect(copy.getCell('A2').dataValidation.formulae).to.deep.equal(['"b"'])
     })
@@ -1461,7 +2118,9 @@ describe('Saving and loading', () => {
     it('makes a copy of a table with columns of another one', async () => {
       const wb = new ExcelJS.Workbook()
       const ws = wb.addWorksheet('sheet')
-      const columns = [{ name: 'a', totalsRowFunction: 'sum' }]
+      const columns = [
+        { name: 'a', totalsRowFunction: 'sum', calculatedColumnFormula: '1+1' },
+      ]
       const table = ws.addTable({ name: 't', ref: 'A1', columns, rows: [[1]] })
       ws.addTable({
         name: 'u',
@@ -1472,13 +2131,17 @@ describe('Saving and loading', () => {
       const copy = wb.addWorksheet('copy')
       copy.model = Object.assign(ws.model, { name: 'copy' })
       const [column] = copy.getTable('u').table.columns
-      expect(column).to.deep.equal(columns[0])
-      expect(column).to.not.equal(columns[0])
+      expect(column).to.deep.equal({
+        ...columns[0],
+        totalsRowFormula: 'SUBTOTAL(109,u[a])',
+      })
+      // each has the formula with its own name
+      expect(table.getColumn(0).totalsRowFormula).to.equal('SUBTOTAL(109,t[a])')
 
       const partOf = await partsOf(wb)
       ;[1, 2, 3, 4].forEach((n) => {
         expect(partOf(`xl/tables/table${n}.xml`)).to.contain(
-          'name="a" totalsRowFunction="sum"',
+          'name="a" totalsRowFunction="sum"><calculatedColumnFormula>1+1<',
         )
       })
     })
@@ -1673,7 +2336,8 @@ describe('Saving and loading', () => {
       copy.model = Object.assign(ws.model, { name: 'copy' })
 
       expect(copy.getCell('A4').value).to.equal('A4')
-      expect(copy.model.merges).to.deep.equal(['A1:A200001'])
+      // (the rest would hide it in a file)
+      expect(copy.model.merges).to.deep.equal(['A1:A3'])
     })
 
     it('replaces the merges of a sheet', () => {
@@ -1808,7 +2472,8 @@ describe('Saving and loading', () => {
     })
 
     ;['my-theme', 'my_theme', '__proto__'].forEach((name) => {
-      const theme = `<a:theme name="mine">${' '.repeat(40000)}</a:theme>`
+      // (one of these characters lies across the end of a chunk)
+      const theme = `<a:theme name="mine">${'\u{1F600}'.repeat(20000)}</a:theme>`
       it(`keeps the theme ${name}`, async () => {
         const part = await reload((files) => {
           delete files[THEME]
@@ -1883,6 +2548,39 @@ describe('Saving and loading', () => {
       expect(xml).to.not.contain('showValue')
     })
 
+    it('take null for a setting that is not given', async () => {
+      const keys = [
+        'minLength',
+        'maxLength',
+        'showValue',
+        'border',
+        'negativeBarColorSameAsPositive',
+        'negativeBarBorderColorSameAsPositive',
+        'axisPosition',
+        'direction',
+        'borderColor',
+        'negativeBorderColor',
+        'negativeFillColor',
+        'axisColor',
+      ]
+      const settings = Object.fromEntries(keys.map((key) => [key, null]))
+      const cfvo = ENDS.map((end) => ({ ...end, value: null, gte: null }))
+      const plain = await settingsOf({ gradient: true, ...settings, cfvo })
+      expect(plain.xml).to.contain(
+        '<dataBar minLength="0" maxLength="100"><cfvo type="min"/><cfvo type="max"/>',
+      )
+      expect(plain.rule).to.include({ minLength: 0, maxLength: 100 })
+      expect(plain.xml).to.not.contain('x14:dataBar')
+
+      const { xml } = await settingsOf({
+        ...settings,
+        gradient: false,
+        cfvo,
+      })
+      expect(xml).to.contain('<x14:cfvo type="min"/><x14:cfvo type="max"/>')
+      expect(xml).to.not.contain('showValue')
+    })
+
     it('have the settings of the format where a file has none', async () => {
       const { rule } = await settingsOf({ gradient: false })
       expect(rule).to.include({ minLength: 0, maxLength: 100, border: false })
@@ -1918,7 +2616,7 @@ describe('Saving and loading', () => {
 
     // [attributes of the first part, those of the second one, lengths]
     ;[
-      ['', undefined, undefined, undefined],
+      ['', undefined, 10, 90],
       [' minLength="20" maxLength="80"', undefined, 20, 80],
       [' minLength="20"', undefined, 20, 90],
       [' maxLength="0"', undefined, 10, 0],
@@ -1953,7 +2651,7 @@ describe('Saving and loading', () => {
         expect(xml.includes('<x14:dataBar')).to.equal(!isAlone)
         if (!isAlone) expect(xml).to.contain(`<x14:dataBar ${lengths}`)
         // the format wants none if the second part has 0 and 100
-        const hasLengths = minLength !== undefined && maxLength !== 100
+        const hasLengths = isAlone || maxLength !== 100
         expect(xml).to.contain(
           hasLengths ? `<dataBar ${lengths}>` : '<dataBar>',
         )
@@ -1980,8 +2678,7 @@ describe('Saving and loading', () => {
     const withRule = (rule) =>
       `<x14:conditionalFormattings><x14:conditionalFormatting>${rule}<xm:sqref>A1:A3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings>`
     const rulesOf = (wb) => wb.worksheets[0].conditionalFormattings[0].rules
-    const sheetOf = async (wb) =>
-      (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    const xmlOf = async (wb) => (await partsOf(wb))('xl/worksheets/sheet1.xml')
 
     const PERCENTS = [0, 33, 67].map((value) => ({ type: 'percent', value }))
     const saveRule = async (rule) => {
@@ -1990,8 +2687,45 @@ describe('Saving and loading', () => {
         ref: 'A1:A3',
         rules: [rule],
       })
-      return { xml: await sheetOf(wb), wb: await saveAndLoad(wb) }
+      return { xml: await xmlOf(wb), wb: await saveAndLoad(wb) }
     }
+
+    it('merge an extended data bar without a type', async () => {
+      const rule = {
+        type: 'dataBar',
+        gradient: false,
+        cfvo: [{ type: 'min' }, { type: 'max' }],
+        color: { argb: 'FF00FF00' },
+      }
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addConditionalFormatting({
+        ref: 'A1:A3',
+        rules: [rule],
+      })
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace('<x14:cfRule type="dataBar"', '<x14:cfRule'),
+      )
+      expect(rulesOf(wb2)[0].gradient).to.be.false()
+    })
+
+    it('keep the place of automatic colors', async () => {
+      const cfvo = [{ type: 'min' }, { type: 'max' }]
+      const color = [{ argb: 'FF000001' }, { argb: 'FF000002' }]
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addConditionalFormatting({
+        ref: 'A1:A3',
+        rules: [
+          { type: 'colorScale', cfvo, color },
+          { type: 'dataBar', cfvo, color: color[0] },
+        ],
+      })
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace(/rgb="FF000001"/g, 'auto="1"'),
+      )
+      const xml = await xmlOf(wb2)
+      expect(xml).to.contain('<color auto="1"/><color rgb="FF000002"/>')
+      expect(xml).to.contain('<color auto="1"/></dataBar>')
+    })
 
     it('keep rules that refer to another sheet', async () => {
       const wb = await loadWithExt(
@@ -2140,7 +2874,7 @@ describe('Saving and loading', () => {
         ]
         const { wb } = await saveRule({ type, cfvo, ...settings })
         expect(rulesOf(wb)[0].cfvo).to.deep.equal(cfvo)
-        expect(await sheetOf(wb)).to.not.contain('NaN')
+        expect(await xmlOf(wb)).to.not.contain('NaN')
       })
     })
 
@@ -2193,9 +2927,45 @@ describe('Saving and loading', () => {
       ])
     })
 
-    it('leave out a color scale without colors', async () => {
-      const { xml } = await saveRule({ type: 'colorScale', cfvo: ENDS })
-      expect(xml).to.not.contain('conditionalFormatting')
+    it('number icons without an iconId', async () => {
+      const { wb } = await saveRule({
+        type: 'iconSet',
+        custom: true,
+        cfvo: PERCENTS,
+        icons: PERCENTS.map(() => ({ iconSet: '3Flags', iconId: null })),
+      })
+      const ids = rulesOf(wb)[0].icons.map(({ iconId }) => iconId)
+      expect(ids).to.deep.equal([0, 1, 2])
+    })
+
+    it('take null for the default icons', async () => {
+      const rule = { type: 'iconSet', iconSet: null, cfvo: PERCENTS }
+      const { xml } = await saveRule(rule)
+      expect(xml).to.contain('<iconSet><cfvo ')
+    })
+
+    ;[
+      { type: 'colorScale', cfvo: ENDS },
+      { type: 'colorScale', cfvo: ENDS, color: [] },
+      { type: 'colorScale', cfvo: [], color: [{ argb: 'FF000001' }] },
+      { type: 'dataBar', cfvo: [] },
+      { type: 'iconSet', cfvo: [] },
+      { type: 'iconSet', iconSet: '3Stars', cfvo: [] },
+    ].forEach((rule) => {
+      it(`leave out ${JSON.stringify(rule)}`, async () => {
+        const { xml } = await saveRule(rule)
+        expect(xml).to.not.match(/cfRule|x14:/)
+      })
+    })
+
+    it('keep hidden values of a data bar that refers to another sheet', async () => {
+      const wb = await loadWithExt(
+        withRule(
+          `<x14:cfRule type="dataBar" priority="1" id="{1}"><x14:dataBar showValue="0"><x14:cfvo type="min"/><x14:cfvo type="max"/></x14:dataBar></x14:cfRule>`,
+        ),
+      )
+      expect(rulesOf(wb)[0].showValue).to.be.false()
+      expect(await xmlOf(wb)).to.match(/<dataBar [^>]*showValue="0"/)
     })
   })
 
@@ -2237,6 +3007,27 @@ describe('Saving and loading', () => {
       expect(
         addresses.map((a) => ws2.dataValidations.find(a).formulae[0]),
       ).to.deep.equal(dates)
+    })
+
+    it('has the same formulas in a clone', async () => {
+      const wb = new ExcelJS.Workbook()
+      const { dataValidations } = wb.addWorksheet('sheet')
+      dataValidations.add('A1:A9', { type: 'custom', formulae: ['B1>1'] })
+      dataValidations.remove('A1')
+      const loaded = await loadEdited(wb, (xml) =>
+        xml.replace('sqref="A2:A9"', 'sqref="A2:A9 D2:D5"'),
+      )
+      await Promise.all(
+        [wb, loaded].map(async (book) => {
+          const expected = await validationsOf(book)
+          const clone = cloneDeep(cloneDeep(book))
+          expect(await validationsOf(clone)).to.equal(expected)
+          clone.worksheets[0].dataValidations.remove('A2')
+          book.worksheets[0].dataValidations.remove('A2')
+          expect(await validationsOf(clone)).to.equal(await validationsOf(book))
+        }),
+      )
+      expect(await validationsOf(loaded)).to.contain('<formula1>E2&gt;1<')
     })
 
     ;[true, false].forEach((date1904) => {
@@ -2630,6 +3421,25 @@ describe('Saving and loading', () => {
       expect(note.texts).to.have.length(2)
     })
 
+    it('have own margins if a shape does not say what they are', async () => {
+      const margins = { insetmode: 'custom', inset: [1, 1, 1, 1] }
+      const [note] = await loadNotes([{ margins }], ([shape]) => [
+        shape.replace(/ o:insetmode="[^"]*"/, ''),
+      ])
+      expect(note.margins).to.deep.equal(margins)
+    })
+
+    it('do not come from a button', async () => {
+      const [note] = await loadNotes([{ editAs: 'oneCells' }], ([shape]) => [
+        shape,
+        shape
+          .replace(/<x:(Row|Column)>\d+<\/x:(Row|Column)>/g, '')
+          .replace('ObjectType="Note"', 'ObjectType="Button"')
+          .replace(/<x:(Move|Size)WithCells\/>/g, ''),
+      ])
+      expect(note.editAs).to.equal('oneCells')
+    })
+
     it('are the defaults if a shape has none', async () => {
       const unlocked = { locked: 'False', lockText: 'False' }
       const margins = { insetmode: 'custom', inset: [1, 1, 1, 1] }
@@ -2679,6 +3489,156 @@ describe('Saving and loading', () => {
     expect(Object.keys(other.worksheets[0].tables)).to.deep.equal([])
   })
 
+  describe('links to other workbooks', () => {
+    const TYPE =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const linkTo = (sheet) =>
+      `<externalLink xmlns:r="${TYPE}"><externalBook r:id="rId1"><sheetNames><sheetName val="${sheet}"/></sheetNames></externalBook></externalLink>`
+    const FILE = `<Relationships><Relationship Id="rId1" Type="${TYPE}/externalLinkPath" Target="A%20b.xlsx" TargetMode="External"/></Relationships>`
+
+    // ids has the relationship of the link with the number 1 in formulas, and so on
+    async function loadWith(ids) {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.getCell('A1').value = { formula: "[1]Data!A1+'[2]My data'!A1" }
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+      const insert = (path, tag, xml) => {
+        files[path] = strToU8(
+          strFromU8(files[path]).replace(tag, () => `${xml}${tag}`),
+        )
+      }
+      const references = ids.map((id) => `<externalReference r:id="${id}"/>`)
+      insert(
+        'xl/workbook.xml',
+        '<calcPr',
+        `<externalReferences>${references.join('')}</externalReferences>` +
+          '<definedNames><definedName name="one">[1]Data!$A$1</definedName>' +
+          '<definedName name="two">\'[2]My data\'!$A$1:$B$2</definedName>' +
+          '<definedName name="three">[3]Data!$A$1</definedName></definedNames>',
+      )
+      insert(
+        'xl/_rels/workbook.xml.rels',
+        '</Relationships>',
+        `<Relationship Id="x1" Type="${TYPE}/externalLink" Target="externalLinks/externalLink1.xml"/>` +
+          `<Relationship Id="x2" Type="${TYPE}/externalLink" Target="/xl/externalLinks/externalLink2.xml"/>`,
+      )
+      Object.entries({
+        'externalLink1.xml': linkTo('My data'),
+        'externalLink2.xml': linkTo('Data'),
+        '_rels/externalLink1.xml.rels': FILE,
+      }).forEach(([path, xml]) => {
+        files[`xl/externalLinks/${path}`] = strToU8(xml)
+      })
+      return load(Buffer.from(zipSync(files)))
+    }
+
+    const linksOf = async (wb) => {
+      const getPart = await partsOf(wb)
+      const book = getPart('xl/workbook.xml')
+      const names = [...book.matchAll(/<definedName name="(\w+)"/g)]
+      const ids = [...book.matchAll(/<externalReference r:id="(\w+)"/g)]
+      const links = ids.map(([, id]) => {
+        const [, path] = new RegExp(
+          `Id="${id}" Type="${TYPE}/externalLink" Target="externalLinks/(.*?)"`,
+        ).exec(getPart('xl/_rels/workbook.xml.rels'))
+        expect(getPart('[Content_Types].xml')).to.contain(
+          `PartName="/xl/externalLinks/${path}"`,
+        )
+        return ['', '_rels/'].map((folder) =>
+          getPart(`xl/externalLinks/${folder}${path}${folder && '.rels'}`),
+        )
+      })
+      return { names: names.map(([, name]) => name), links }
+    }
+
+    it('keep their numbers, and the names of their cells', async () => {
+      const wb = await loadWith(['x2', 'x1'])
+      const copy = new ExcelJS.Workbook()
+      copy.model = wb.model
+      const expected = {
+        names: ['one', 'two'],
+        links: [
+          [linkTo('Data'), undefined],
+          [linkTo('My data'), FILE],
+        ],
+      }
+      expect(await linksOf(wb)).to.deep.equal(expected)
+      expect(await linksOf(copy)).to.deep.equal(expected)
+      expect(await linksOf(await saveAndLoad(wb))).to.deep.equal(expected)
+
+      await wb.xlsx.load(await new ExcelJS.Workbook().xlsx.writeBuffer())
+      expect((await linksOf(wb)).links).to.deep.equal([])
+    })
+
+    it('are left out if one of them has no part of its own', async () => {
+      const lists = [['x2', 'x9'], ['x2', 'x2'], ['rId1'], []]
+      const all = await Promise.all(
+        lists.map(async (ids) => linksOf(await loadWith(ids))),
+      )
+      all.forEach((item) => {
+        expect(item).to.deep.equal({ names: [], links: [] })
+      })
+    })
+  })
+
+  it('reads parts whose names differ in case or have backslashes', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const image = { buffer: Buffer.from('a'), extension: 'png' }
+    ws.getCell('A1').value = { text: 'x', hyperlink: 'http://a.b/C\\D' }
+    const texts = [{ text: 'a' }, { text: 'note' }]
+    ws.getCell('B1').note = { texts, editAs: 'absolute' }
+    ws.addTable({ name: 'T', ref: 'C1', columns: [{ name: 'a' }], rows: [[1]] })
+    ws.addImage(wb.addImage(image), { tl: { col: 5, row: 0 }, br: 'G2' })
+    ws.addBackgroundImage(wb.addImage(image))
+    const capitals = (path) =>
+      path.replace(
+        /(\w)(\w*[.])/g,
+        (_, first, rest) => first.toUpperCase() + rest,
+      )
+    const same = (item) => item
+    const inRels = (xml, path) =>
+      /[.]rels$/.test(path)
+        ? xml.replace(/ Target="(?!http)[^"]*"/g, capitals)
+        : xml
+    const cases = {
+      'capitals in the zip': [same, capitals],
+      'capitals in relationships': [inRels, same],
+      'small letters': [same, (path) => path.toLowerCase()],
+      backslashes: [same, (path) => path.replace(/\//g, '\\')],
+      'a slash in front': [same, (path) => `/${path}`],
+    }
+    await Promise.all(
+      Object.entries(cases).map(async ([title, [edit, rename]]) => {
+        const buffer = await saveEdited(wb, edit, rename)
+        const wb2 = await load(buffer)
+        const [sheet] = wb2.worksheets
+        expect(sheet?.name, title).to.equal('sheet')
+        expect(sheet.getCell('A1').value, title).to.deep.equal(
+          ws.getCell('A1').value,
+        )
+        expect(sheet.getCell('B1').note.editAs, title).to.equal('absolute')
+        expect(sheet.getTables(), title).to.have.length(1)
+        expect(sheet.getImages(), title).to.have.length(1)
+        expect(sheet.getBackgroundImageId(), title).to.equal(1)
+
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([buffer]),
+        )
+        const streamed = []
+        for await (const worksheet of reader) {
+          for await (const row of worksheet) {
+            streamed.push([worksheet.name, row.getCell('A').value])
+          }
+        }
+        expect(streamed, title).to.deep.equal([
+          ['sheet', 'x'],
+          ['sheet', null],
+        ])
+      }),
+    )
+  })
+
   it('writes only error styles that the format has', async () => {
     const wb = new ExcelJS.Workbook()
     const ws = wb.addWorksheet('sheet')
@@ -2693,6 +3653,22 @@ describe('Saving and loading', () => {
       'errorStyle="warning"',
       'errorStyle="information"',
     ])
+  })
+
+  it('keeps the automatic color of a gradient', async () => {
+    const wb = new ExcelJS.Workbook()
+    const stops = ['FF000001', 'FF000002'].map((argb, position) => ({
+      position,
+      color: { argb },
+    }))
+    const fill = { type: 'gradient', gradient: 'angle', degree: 0, stops }
+    wb.addWorksheet('sheet').getCell('A1').fill = fill
+    const wb2 = await loadEdited(wb, (xml) =>
+      xml.replace('rgb="FF000001"', 'auto="1"'),
+    )
+    expect((await partsOf(wb2))('xl/styles.xml')).to.contain(
+      '<stop position="0"><color auto="1"/></stop><stop position="1"><color rgb="FF000002"/></stop>',
+    )
   })
 
   it('reads a gradient without a degree as an angle of 0', async () => {
@@ -2949,6 +3925,26 @@ describe('Saving and loading', () => {
       expect(saved.getCell('B1').font.bold).to.equal(true)
     })
 
+    it('keeps dates if the default style has a date format', async () => {
+      const styled = new ExcelJS.Workbook()
+      styled.addWorksheet('sheet').getCell('A1').value = 1
+      const wb2 = await loadEdited(styled, (xml, path) =>
+        path === 'xl/styles.xml'
+          ? xml.replace(/(<cellXfs[^>]*><xf) numFmtId="0"/, '$1 numFmtId="14"')
+          : xml,
+      )
+      const date = new Date('2020-01-02')
+      const ws = wb2.worksheets[0]
+      ws.getCell('B1').value = date
+      ws.getCell('C1').value = 2
+      ws.getCell('C1').numFmt = 'mm-dd-yy'
+      const [ws2] = (await saveAndLoad(wb2)).worksheets
+
+      expect(ws2.getCell('A1').value).to.equal(1)
+      expect(ws2.getCell('B1').value).to.deep.equal(date)
+      expect(ws2.getCell('C1').numFmt).to.equal('mm-dd-yy')
+    })
+
     it('moves a link on an empty cell with its row', async () => {
       const ws = wb.addWorksheet('link')
       ws.getCell('B2').value = { text: 'x', hyperlink: 'http://a.example/' }
@@ -2984,6 +3980,63 @@ describe('Saving and loading', () => {
     expect(second.hyperlink).to.equal(link.hyperlink)
   })
 
+  ;[undefined, null].forEach((text) => {
+    it(`has an empty text for a link with the text ${text}`, async () => {
+      const link = { text, hyperlink: 'http://a.example/' }
+      const wb = new ExcelJS.Workbook()
+      const cell = wb.addWorksheet('sheet').getCell('A1')
+      cell.value = link
+      expect(cell.text).to.equal('')
+
+      const streamed = await stream((ws) => {
+        ws.getCell('A1').value = link
+      })
+      const books = [await saveAndLoad(wb), await load(streamed)]
+      books.forEach(({ worksheets }) => {
+        const { value } = worksheets[0].getCell('A1')
+        expect(value).to.deep.equal({ ...link, text: '' })
+      })
+    })
+  })
+
+  it('has the text of a link with rich text', () => {
+    const cell = new ExcelJS.Workbook().addWorksheet('sheet').getCell('A1')
+    const richText = [{ text: 'a' }, { text: 'b' }]
+    cell.value = { text: { richText }, hyperlink: 'http://a.example/' }
+    expect(cell.text).to.equal('ab')
+  })
+
+  it('takes null for a property that is not set', async () => {
+    const keys = [
+      'title',
+      'subject',
+      'keywords',
+      'category',
+      'description',
+      'language',
+      'company',
+      'manager',
+      'contentStatus',
+    ]
+    const nothing = Object.fromEntries(keys.map((key) => [key, null]))
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    Object.assign(wb, nothing)
+    ws.properties.defaultRowHeight = null
+    ws.pageSetup.usePrinterDefaults = null
+    const wb2 = await saveAndLoad(wb)
+    const streamed = await stream((_, writer) => {
+      Object.assign(writer, nothing, { creator: null, lastModifiedBy: null })
+    })
+
+    expect(wb2.title).to.be.undefined()
+    expect((await load(streamed)).title).to.be.undefined()
+    expect(wb2.worksheets[0].properties.defaultRowHeight).to.equal(15)
+    const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    expect(xml).to.contain('<sheetFormatPr defaultRowHeight="15"')
+    expect(xml).to.not.contain('usePrinterDefaults')
+  })
+
   it('uses the default column width of the sheet', async () => {
     const wb = new ExcelJS.Workbook()
     const ws = wb.addWorksheet('sheet')
@@ -3007,6 +4060,183 @@ describe('Saving and loading', () => {
     expect(widthsOf(await saveAndLoad(wb2))).to.deep.equal(widths)
   })
 
+  it('keeps the width in characters of columns without another one', async () => {
+    const wb = new ExcelJS.Workbook()
+    const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+    ;[wb, writer].forEach((book) => {
+      const ws = book.addWorksheet('sheet', {
+        properties: { baseColWidth: 10 },
+      })
+      ws.getColumn(2).width = 9
+      ws.getCell('A1').value = 1
+      ws.commit?.()
+    })
+    await writer.commit()
+    const wb2 = await saveAndLoad(await saveAndLoad(wb))
+    const wb3 = await load(writer.stream.read())
+    ;[wb, wb2, wb3].forEach(({ worksheets: [ws] }) => {
+      expect(ws.properties.baseColWidth).to.equal(10)
+      expect(ws.getColumn(2).width).to.equal(9)
+      // (there is room for one digit more, as in one of 9 for 8 of them)
+      ws.columns = [{}]
+      expect(ws.getColumn(1).width).to.equal(11)
+    })
+  })
+
+  it('adds no margins to a sheet without any', async () => {
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet')
+    const wb2 = await loadEdited(wb, (xml) =>
+      xml.replace(/<pageMargins [^>]*>/, ''),
+    )
+    const [ws] = wb2.worksheets
+    const copy = wb2.addWorksheet('copy')
+    copy.model = { ...ws.model, id: copy.id, name: 'copy' }
+    const marginsOf = async () => {
+      const part = await partsOf(wb2)
+      return [ws, copy].map(
+        ({ id }) =>
+          /<pageMargins [^>]*>/.exec(part(`xl/worksheets/sheet${id}.xml`))?.[0],
+      )
+    }
+    expect(copy.pageSetup.margins).to.deep.equal(ws.pageSetup.margins)
+    expect(await marginsOf()).to.deep.equal([undefined, undefined])
+
+    copy.pageSetup.margins.top = 1
+    expect(await marginsOf()).to.deep.equal([
+      undefined,
+      '<pageMargins left="0.7" right="0.7" top="1" bottom="0.75" header="0.3" footer="0.3"/>',
+    ])
+    // (those of the program are written, also if they are the same)
+    ws.pageSetup.margins = { ...ws.pageSetup.margins }
+    expect((await marginsOf())[0]).to.contain('top="0.75"')
+  })
+
+  it('leaves a height automatic that only the file has', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.addRows([[1], [2], [3], [4]])
+    ws.eachRow((row) => {
+      row.height = 10 * row.number
+    })
+    const buffer = await saveEdited(wb, (xml) =>
+      xml.replace(/(<row r="[123]"[^>]*) customHeight="1"/g, '$1'),
+    )
+    const heightsIn = (xml) =>
+      [...xml.matchAll(/<row r="\d+"([^>]*)/g)].map(([, attributes]) => {
+        const [, height] = / ht="(.*?)"/.exec(attributes) || []
+        return attributes.includes('customHeight="1"') ? `${height}!` : height
+      })
+    const heightsOf = async (book, id = 1) =>
+      heightsIn((await partsOf(book))(`xl/worksheets/sheet${id}.xml`))
+    const wb2 = await load(buffer)
+    expect(await heightsOf(wb2)).to.deep.equal(['10', '20', '30', '40!'])
+
+    // also in rows that move and copies, but not once a program has set it
+    const [ws2] = wb2.worksheets
+    ws2.duplicateRow(1, 1, true)
+    ws2.insertRow(1, ['new'])
+    ws2.getRow(4).height = 21
+    const heights = [undefined, '10', '10', '21!', '30', '40!']
+    const copy = wb2.addWorksheet('copy')
+    copy.model = { ...ws2.model, id: copy.id, name: 'copy' }
+    expect(await heightsOf(wb2)).to.deep.equal(heights)
+    expect(await heightsOf(wb2, copy.id)).to.deep.equal(heights)
+
+    const rows = []
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+      Readable.from([buffer]),
+    )
+    for await (const sheet of reader) {
+      for await (const row of sheet) rows.push(row)
+    }
+    const streamed = await stream((sheet) => {
+      rows.forEach((row) => {
+        sheet.getRow(row.number).model = row.model
+      })
+    })
+    expect(heightsIn(sheetOf(streamed))).to.deep.equal([
+      '10',
+      '20',
+      '30',
+      '40!',
+    ])
+  })
+
+  it('keeps a row with the default style in columns with others', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFFF0000' },
+    }
+    ws.getColumn(3).fill = fill
+    ws.addRows([['a'], ['b'], ['c']])
+    const wb2 = await loadEdited(wb, (xml) =>
+      xml
+        .replace('<row r="1"', '<row r="1" customFormat="1"')
+        .replace('<row r="2"', '<row r="2" s="0" customFormat="1"'),
+    )
+    const wb3 = await saveAndLoad(wb2)
+    ;[wb2, wb3].forEach(({ worksheets: [sheet] }) => {
+      const fills = [1, 2, 3].map((row) => sheet.getCell(row, 3).fill)
+      expect(fills.map(({ pattern }) => pattern)).to.deep.equal([
+        'none',
+        'none',
+        'solid',
+      ])
+      expect(sheet.getCell('C1').font.name).to.equal('Calibri')
+    })
+    // (for the cells that are not in the file)
+    const xml = (await partsOf(wb2))('xl/worksheets/sheet1.xml')
+    expect(
+      xml.match(/<row [^>]* s="[1-9]\d*" customFormat="1"/g),
+    ).to.have.length(2)
+  })
+
+  it('keeps the default style and the style "Normal" of a file', async () => {
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').getCell('A1').value = 'x'
+    // (LibreOffice shows cells without a style in the second one)
+    const stylesOf = async (book) => {
+      const xml = (await partsOf(book))('xl/styles.xml')
+      return ['cellXfs', 'cellStyleXfs'].map((name) => {
+        const [, xf] = new RegExp(`<${name} count="1">(.*)</${name}>`).exec(xml)
+        return /vertical="(\w+)"/.exec(xf)?.[1]
+      })
+    }
+    const align = (xml, name, vertical) =>
+      xml.replace(
+        new RegExp(`(<${name} count="1"><xf [^>]*)/>`),
+        `$1 applyAlignment="1"><alignment vertical="${vertical}"/></xf>`,
+      )
+    const cases = [
+      [undefined, undefined, (xml) => xml],
+      ['center', undefined, (xml) => align(xml, 'cellXfs', 'center')],
+      [undefined, 'top', (xml) => align(xml, 'cellStyleXfs', 'top')],
+      // (a file without the second one)
+      [
+        'center',
+        'center',
+        (xml) =>
+          align(xml, 'cellXfs', 'center').replace(
+            /<cellStyleXfs.*<\/cellStyleXfs>/,
+            '',
+          ),
+      ],
+    ]
+    await Promise.all(
+      cases.map(async ([...expected]) => {
+        const wb2 = await loadEdited(wb, expected.pop())
+        const copy = new ExcelJS.Workbook()
+        copy.model = wb2.model
+        expect(await stylesOf(wb2)).to.deep.equal(expected)
+        expect(await stylesOf(copy)).to.deep.equal(expected)
+      }),
+    )
+  })
+
   it('keeps the default width of columns that are set again', () => {
     const ws = new ExcelJS.Workbook().addWorksheet('sheet')
     ws.columns = [{ header: 'a' }, { header: 'b' }, { header: 'c' }]
@@ -3027,6 +4257,13 @@ describe('Saving and loading', () => {
     copy.model = { ...ws.model, id: copy.id, name: 'copy' }
     expect(copy.getCell('B1').note).to.equal('note')
     expect(copy.getCell('B1').master.address).to.equal('A1')
+  })
+
+  it('copies a note without texts', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.getCell('A1').note = { editAs: 'absolute' }
+    ws.getCell('B1').model = { ...ws.getCell('A1').model, address: 'B1' }
+    expect(ws.getCell('B1').note.editAs).to.equal('absolute')
   })
 
   it('keeps the place of merged cells in a copy without the merges', async () => {
@@ -3060,5 +4297,2560 @@ describe('Saving and loading', () => {
         expect(ws.getCell('A3').value).to.equal(4)
       }
     })
+  })
+
+  describe('styles with a prototype', () => {
+    // (the usual way to give a cell a style of its own after load())
+    const inherit = (cell) => {
+      cell.style = Object.create(cell.style)
+      return cell
+    }
+
+    it('keeps the style of a cell, row and column', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.getCell('A1').font = { bold: true }
+      inherit(ws.getCell('A1'))
+      inherit(ws.getCell('B1')).font = { italic: true }
+      ws.getRow(3).style = Object.create({ font: { bold: true } })
+      ws.getCell('A3').value = 1
+      ws.getColumn(4).style = Object.create({ font: { italic: true } })
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      expect(ws2.getCell('A1').font).to.deep.equal({ bold: true })
+      expect(ws2.getCell('B1').font).to.deep.equal({ italic: true })
+      expect(ws2.getRow(3).font).to.deep.equal({ bold: true })
+      expect(ws2.getColumn(4).font).to.deep.equal({ italic: true })
+    })
+
+    it('keeps the style of each row when streaming', async () => {
+      const parent = { font: { bold: true } }
+      const style = Object.create(parent)
+      const fill = (ws) => {
+        ;[{ bold: true }, { italic: true }].forEach((font) => {
+          parent.font = font
+          const row = ws.addRow([1])
+          row.getCell(1).style = style
+          row.commit()
+        })
+      }
+      const buffer = await stream(fill, { useStyles: true })
+      const [ws] = (await load(buffer)).worksheets
+      expect(ws.getCell('A1').font).to.deep.equal({ bold: true })
+      expect(ws.getCell('A2').font).to.deep.equal({ italic: true })
+    })
+  })
+
+  // as an instance of a class with getters has them
+  describe('settings with a prototype', () => {
+    const inherit = (item) => {
+      if (Array.isArray(item)) return item.map(inherit)
+      if (typeof item !== 'object') return item
+      const entries = Object.entries(item).map(([k, v]) => [k, inherit(v)])
+      return Object.create(Object.fromEntries(entries))
+    }
+    const bold = { font: { bold: true } }
+    const inch = { left: 1, right: 1, top: 1, bottom: 1, header: 1, footer: 1 }
+    const rule = {
+      type: 'cellIs',
+      operator: 'equal',
+      formulae: [1],
+      style: bold,
+    }
+    const SETTINGS = {
+      pageSetup: { orientation: 'landscape', margins: inch },
+      headerFooter: { oddFooter: 'x', differentFirst: true },
+      views: [{ state: 'frozen', xSplit: 1, zoomScale: 50 }],
+      properties: { tabColor: { argb: 'FF00FF00' }, defaultRowHeight: 30 },
+      sheetProtection: { sheet: true, formatCells: false },
+      autoFilter: { from: { row: 1, column: 1 }, to: { row: 3, column: 2 } },
+      conditionalFormattings: [{ ref: 'A1:A3', rules: [rule] }],
+    }
+
+    Object.entries(SETTINGS).forEach(([key, setting]) => {
+      it(`keeps ${key} in a copy of the sheet`, async () => {
+        const sheetsWith = async (value) => {
+          const wb = new ExcelJS.Workbook()
+          const ws = wb.addWorksheet('sheet')
+          ws[key] = value
+          wb.addWorksheet('copy').model = { ...ws.model, name: 'copy' }
+          const wb2 = new ExcelJS.Workbook()
+          wb2.model = wb.model
+          const partOf = await partsOf(wb2)
+          return [partOf('xl/styles.xml')].concat(
+            [1, 2].map((n) => partOf(`xl/worksheets/sheet${n}.xml`)),
+          )
+        }
+        expect(await sheetsWith(inherit(setting))).to.deep.equal(
+          await sheetsWith(setting),
+        )
+      })
+    })
+
+    it('keeps the settings of a workbook in a copy', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet')
+      wb.properties = inherit({ date1904: true })
+      wb.calcProperties = inherit({ fullCalcOnLoad: true })
+      wb.views = inherit([{ firstSheet: 0, activeTab: 0, width: 5000 }])
+      const copy = new ExcelJS.Workbook()
+      copy.model = wb.model
+      const wb2 = await saveAndLoad(copy)
+      expect(wb2.properties.date1904).to.be.true()
+      expect(wb2.calcProperties.fullCalcOnLoad).to.be.true()
+      expect(copy.views[0].width).to.equal(5000)
+    })
+
+    it('keeps the parts of a table in a copy of the sheet', async () => {
+      const tablesWith = async (make) => {
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('sheet')
+        ws.addTable({
+          name: 'table',
+          ref: 'A1',
+          style: make({ theme: 'TableStyleDark3', showRowStripes: true }),
+          columns: [
+            { name: 'a', totalsRowLabel: 'All', filterButton: true },
+            { name: 'b', totalsRowFunction: 'sum', style: bold },
+          ].map(make),
+          rows: [['x', 1]],
+          totalsRow: true,
+        })
+        wb.addWorksheet('copy').model = { ...ws.model, name: 'copy' }
+        const partOf = await partsOf(wb)
+        return [1, 2].map((n) => partOf(`xl/tables/table${n}.xml`))
+      }
+      const make = (item) => Object.create(item)
+      expect(await tablesWith(make)).to.deep.equal(await tablesWith((x) => x))
+    })
+
+    it('has the size and link of a picture', async () => {
+      class Canvas {
+        #size = [100, 50]
+        get width() {
+          return this.#size[0]
+        }
+
+        get height() {
+          return this.#size[1]
+        }
+      }
+      const wb = new ExcelJS.Workbook()
+      const id = wb.addImage({ base64: 'AAAA', extension: 'png' })
+      const hyperlinks = { hyperlink: 'http://a.example/', tooltip: 'tip' }
+      wb.addWorksheet('sheet').addImage(id, {
+        tl: { col: 1, row: 1 },
+        ext: new Canvas(),
+        hyperlinks: Object.create(hyperlinks),
+      })
+      const check = async () => {
+        const ext = { width: 100, height: 50 }
+        const { media } = wb.worksheets[0].model
+        expect({ ...media[0].hyperlinks }).to.deep.equal(hyperlinks)
+        expect(media[0].range.ext).to.deep.equal(ext)
+        const [{ range }] = (await saveAndLoad(wb)).worksheets[0].getImages()
+        expect(range.ext).to.deep.equal(ext)
+        expect(range.hyperlinks).to.deep.equal(hyperlinks)
+      }
+      await check()
+      const [{ range }] = wb.worksheets[0].getImages()
+      range.ext = new Canvas()
+      range.hyperlinks = Object.create(hyperlinks)
+      await check()
+    })
+
+    it('keeps the style of a cell below a table', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ;['A2', 'A3'].forEach((ref) => {
+        ws.getCell(ref).style = Object.create(bold)
+      })
+      const style = { numFmt: '0%' }
+      const table = ws.addTable({
+        name: 'table',
+        ref: 'A1',
+        columns: [{ name: 'a', style }],
+        rows: [[1], [2]],
+      })
+      expect(ws.getCell('A2').font).to.deep.equal(bold.font)
+      expect(ws.getCell('A2').numFmt).to.equal('0%')
+      ws.getCell('A3').style = Object.create({ ...bold, ...style })
+      table.removeRows(1)
+      table.commit()
+      expect(ws.getCell('A3').font).to.deep.equal(bold.font)
+      expect(ws.getCell('A3').numFmt).to.be.undefined()
+    })
+
+    // (null: from GraphQL, for example)
+    ;[null, Object.prototype, 'inherited'].forEach((prototype) => {
+      it(`writes rich text with the prototype ${prototype}`, async () => {
+        const runs = [{ text: 'a', font: { bold: true } }, { text: 'b' }]
+        const from = (item) =>
+          prototype === 'inherited'
+            ? Object.create(item)
+            : Object.assign(Object.create(prototype), item)
+        const wb = new ExcelJS.Workbook()
+        const richText = from({ richText: runs.map(from) })
+        wb.addWorksheet('sheet').addRow([
+          richText,
+          { text: richText, hyperlink: 'http://a.example/' },
+        ])
+        const row = (await saveAndLoad(wb)).worksheets[0].getRow(1)
+        expect(row.getCell(1).text).to.equal('ab')
+        expect(row.getCell(2).text).to.equal('ab')
+        expect(row.getCell(1).value.richText[0].text).to.equal('a')
+      })
+    })
+
+    it('has the range of a streamed rule', async () => {
+      const format = { ref: 'A1:A3', rules: [Object.create(rule)] }
+      const buffer = await stream((ws) =>
+        ws.addConditionalFormatting(Object.create(format)),
+      )
+      const [{ ref, rules }] = (await load(buffer)).worksheets[0]
+        .conditionalFormattings
+      expect(ref).to.equal('A1:A3')
+      expect(rules[0].formulae).to.deep.equal(['1'])
+    })
+  })
+
+  describe('streamed sheets', () => {
+    it('gives a rule that two ranges share an id for each', async () => {
+      const rule = {
+        type: 'dataBar',
+        gradient: false,
+        cfvo: [{ type: 'min' }, { type: 'max' }],
+        color: { argb: 'FF00FF00' },
+      }
+      const buffer = await stream((ws) => {
+        ws.addConditionalFormatting({ ref: 'A1:A5', rules: [rule] })
+        ws.addConditionalFormatting({ ref: 'C1:C5', rules: [rule] })
+      })
+      const [ws] = (await load(buffer)).worksheets
+      const gradients = ws.conditionalFormattings.map(
+        ({ rules }) => rules[0].gradient,
+      )
+      expect(gradients).to.deep.equal([false, false])
+      expect(rule).to.not.have.property('x14Id')
+    })
+
+    it('has the present style of a column', async () => {
+      const style = { numFmt: '0.00' }
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ useStyles: true })
+      ;['0.00', '0%'].forEach((numFmt, i) => {
+        style.numFmt = numFmt
+        const ws = wb.addWorksheet(`sheet${i}`)
+        ws.columns = [{ key: 'a', style }]
+        ws.commit()
+      })
+      await wb.commit()
+      const wb2 = await load(wb.stream.read())
+      const formats = wb2.worksheets.map((ws) => ws.getColumn(1).numFmt)
+      expect(formats).to.deep.equal(['0.00', '0%'])
+    })
+
+    it('can change the rows that it reads', async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.addWorksheet('sheet').addRows([
+        [1, 2, 3],
+        [4, 5, 6],
+      ])
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([await wb.xlsx.writeBuffer()]),
+      )
+      const found = []
+      for await (const ws of reader) {
+        for await (const row of ws) {
+          row.getCell(2).merge(row.getCell(1))
+          row.model = { ...row.model }
+          row.getCell(4).value = { sharedFormula: 'A1' }
+          row.splice(3, 1)
+          found.push(row.values)
+        }
+      }
+      const last = { sharedFormula: 'A1' }
+      expect(found).to.deep.equal([
+        [, 1, , last],
+        [, 4, , last],
+      ])
+    })
+
+    it('has no names and validations in the rows that it reads', async () => {
+      const wb = new ExcelJS.Workbook()
+      const cell = wb.addWorksheet('sheet').getCell('A1')
+      cell.value = 1
+      cell.name = 'name'
+      cell.dataValidation = { type: 'whole', formulae: [1, 2] }
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([await wb.xlsx.writeBuffer()]),
+      )
+      const found = []
+      for await (const ws of reader) {
+        for await (const row of ws) {
+          const { name, names, dataValidation } = row.getCell(1)
+          found.push([name, names, dataValidation])
+        }
+      }
+      expect(found).to.deep.equal([[undefined, [], undefined]])
+    })
+
+    ;['emit', 'cache'].forEach((styles) => {
+      it(`reads a row with the default style, styles: ${styles}`, async () => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('sheet').addRow([1])
+        const buffer = await saveEdited(wb, (xml) =>
+          xml.replace('<row r="1"', '<row r="1" s="0" customFormat="1"'),
+        )
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+          Readable.from([buffer]),
+          { styles },
+        )
+        const found = []
+        for await (const ws of reader) {
+          for await (const row of ws) found.push([row.values, row.style])
+        }
+        expect(found).to.deep.equal([[[, 1], {}]])
+      })
+    })
+  })
+
+  describe('names of tables', () => {
+    const addTable = (ws, name, ref = 'A1') =>
+      ws.addTable({ name, ref, columns: [{ name: 'x' }], rows: [[1]] })
+    const namesOf = async (wb) => {
+      const getPart = await partsOf(wb)
+      const names = []
+      for (let i = 1, xml; (xml = getPart(`xl/tables/table${i}.xml`)); i++) {
+        names.push(xml.match(/ name="(.*?)" displayName="(.*?)"/).slice(1))
+      }
+      return names
+    }
+
+    it('have no more than 255 characters', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      const long = 'x'.repeat(255)
+      addTable(ws, long)
+      wb.addWorksheet('copy').model = { ...ws.model, name: 'copy' }
+      const expected = [long, `${'x'.repeat(253)}_2`]
+      expect(await namesOf(wb)).to.deep.equal(
+        expected.map((name) => [name, name]),
+      )
+    })
+
+    it('takes the displayName of a table without a name', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet1')
+      addTable(ws, 'Sales')
+      addTable(ws, 'Costs', 'C1')
+      addTable(wb.addWorksheet('sheet2'), 'Taxes')
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace(/ name="\w+"( displayName=)/, '$1'),
+      )
+      const names = ['Sales', 'Costs', 'Taxes']
+      expect(
+        wb2.worksheets.flatMap((sheet) => sheet.getTables().map((t) => t.name)),
+      ).to.deep.equal(names)
+      expect(await namesOf(wb2)).to.deep.equal(
+        names.map((name) => [name, name]),
+      )
+    })
+
+    it('keeps the new displayName of a copied table', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      addTable(ws, 'Sales')
+      ;['copy1', 'copy2', 'copy3'].forEach((name) => {
+        const copy = wb.addWorksheet(name)
+        copy.model = { ...ws.model, id: copy.id, name }
+      })
+      wb.getWorksheet('copy1').getTable('Sales').displayName = 'Copy'
+      expect(await namesOf(wb)).to.deep.equal([
+        ['Sales', 'Sales'],
+        ['Copy', 'Copy'],
+        ['Sales_2', 'Sales_2'],
+        ['Sales_3', 'Sales_3'],
+      ])
+    })
+
+    it('takes the name of a table with an empty displayName', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ;[null, '', '', null].forEach((displayName, i) => {
+        const ref = `${'ACEG'[i]}1`
+        addTable(ws, `table${i}`, ref).table.displayName = displayName
+      })
+      expect(await namesOf(wb)).to.deep.equal(
+        [0, 1, 2, 3].map((i) => [`table${i}`, `table${i}`]),
+      )
+    })
+
+    it('renames a copied table in formulas, but nothing else', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      // (two of them end in combining marks, and a sheet has columns A and Tax)
+      const names = ['A', 'Tax', 'a\u0301', 'e\u0301', '\u0924\u093e']
+      names.forEach((name, i) => addTable(ws, name, `${'BDFHJ'[i]}1`))
+      const same = [
+        'SUM(A:A)',
+        'SUM(Other!Tax:Tax)',
+        'SUM(A:TAX)',
+        '$Tax$1+Tax$1+tax1',
+        'IF(A(1),#N/A,"A")',
+        "A!B1+'A'!B1+B1:A:C",
+      ]
+      const changed = names.map((name) => [
+        `SUM(${name}[x],${name})`,
+        `SUM(${name}_2[x],${name}_2)`,
+      ])
+      changed.push(['A[x]:A[y]', 'A_2[x]:A_2[y]'])
+      const formulas = [...same.map((text) => [text, text]), ...changed]
+      ws.getColumn(20).values = formulas.map(([formula]) => ({ formula }))
+      const copy = wb.addWorksheet('copy')
+      copy.model = { ...ws.model, id: copy.id, name: 'copy' }
+
+      const wb2 = await saveAndLoad(wb)
+      ;[0, 1].forEach((i) => {
+        const cells = wb2.worksheets[i].getColumn(20).values.slice(1)
+        expect(cells.map(({ formula }) => formula)).to.deep.equal(
+          formulas.map((texts) => texts[i]),
+        )
+      })
+    })
+
+    it('renames a table in all sheets from the same workbook', async () => {
+      const report = (label) => {
+        const wb = new ExcelJS.Workbook()
+        const summary = wb.addWorksheet(`${label}1`)
+        summary.getCell('A1').value = { formula: 'SUM(Sales[x])' }
+        addTable(wb.addWorksheet(`${label}2`), 'Sales')
+        return wb
+      }
+      const copyTo = (wb, sheets) => {
+        sheets.forEach(({ model }) => {
+          wb.addWorksheet(model.name).model = model
+        })
+        return wb
+      }
+      const [a, b, c] = ['a', 'b', 'c'].map(report)
+      const formulasOf = async (wb) =>
+        (await saveAndLoad(wb)).worksheets
+          .filter(({ name }) => name.endsWith('1'))
+          .map((ws) => [ws.name, ws.getCell('A1').value.formula])
+
+      const all = copyTo(
+        copyTo(a, b.worksheets),
+        (await saveAndLoad(c)).worksheets,
+      )
+      const expected = [
+        ['a1', 'SUM(Sales[x])'],
+        ['b1', 'SUM(Sales_2[x])'],
+        ['c1', 'SUM(Sales_3[x])'],
+      ]
+      expect(await formulasOf(all)).to.deep.equal(expected)
+      // also in a copy of the copies, and behind the tables of another workbook
+      const wb = new ExcelJS.Workbook()
+      expect(await formulasOf(copyTo(wb, all.worksheets))).to.deep.equal(
+        expected,
+      )
+      const last = copyTo(report('d'), all.worksheets)
+      expect(await formulasOf(last)).to.deep.equal([
+        ['d1', 'SUM(Sales[x])'],
+        ['a1', 'SUM(Sales_2[x])'],
+        ['b1', 'SUM(Sales_3[x])'],
+        ['c1', 'SUM(Sales_4[x])'],
+      ])
+    })
+
+    it('keeps a displayName that is the name of another table', async () => {
+      const wb = new ExcelJS.Workbook()
+      addTable(wb.addWorksheet('sheet1'), 'A')
+      addTable(wb.addWorksheet('sheet2'), 'B')
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml
+          .replace('name="A" displayName="A"', 'name="B" displayName="A"')
+          .replace('name="B" displayName="B"', 'name="C" displayName="B"'),
+      )
+      expect(await namesOf(wb2)).to.deep.equal([
+        ['B', 'A'],
+        ['C', 'B'],
+      ])
+    })
+  })
+
+  describe('changes of tables', () => {
+    const bold = { font: { bold: true } }
+    const addTable = (rows, columns) => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      return [ws, ws.addTable({ name: 'table', ref: 'A1', columns, rows })]
+    }
+
+    it('keeps the formats of cells in columns without a new style', () => {
+      const columns = [{ name: 'a', style: { numFmt: '0.00' } }, { name: 'b' }]
+      const [ws, table] = addTable([[1, 2]], columns)
+      ws.getCell('A2').numFmt = '0%'
+      const { style } = ws.getCell('A2')
+      table.getColumn(1).style = bold
+      table.commit()
+      expect(ws.getCell('A2').style).to.equal(style)
+      expect(ws.getCell('A2').numFmt).to.equal('0%')
+      expect(ws.getCell('B2').font).to.deep.equal(bold.font)
+    })
+
+    it('applies a style object that has changed', () => {
+      const style = { numFmt: '0.00' }
+      const [ws, table] = addTable([[1]], [{ name: 'a', style }])
+      style.numFmt = '0%'
+      table.getColumn(0).style = style
+      table.commit()
+      expect(ws.getCell('A2').numFmt).to.equal('0%')
+    })
+
+    it('leaves the styles of cells that keep theirs', () => {
+      const columns = [{ name: 'a', style: bold }, { name: 'b' }]
+      const [ws, table] = addTable([[1, 2], [3]], columns)
+      const styles = ['A1', 'A2', 'B2'].map((ref) => ws.getCell(ref).style)
+      table.addRow([5, 6])
+      table.removeRows(1)
+      table.commit()
+      ;['A1', 'A2', 'B2'].forEach((ref, i) => {
+        expect(ws.getCell(ref).style).to.equal(styles[i])
+      })
+      expect(ws.getCell('A3').font).to.deep.equal(bold.font)
+      table.removeRows(1)
+      table.commit()
+      expect(ws.getCell('A3').font).to.be.undefined()
+    })
+
+    ;[
+      ['the default', {}, {}, ['Total', null]],
+      ['an own one', {}, { totalsRowLabel: 'all' }, ['Total', 'all']],
+      ['a new one', { totalsRowLabel: 'new' }, {}, ['new', 'Total']],
+      ['a function', { totalsRowFunction: 'sum' }, {}, [, 'Total']],
+    ].forEach(([title, added, first, expected]) => {
+      it(`has a column in front, with ${title} for the total`, async () => {
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('sheet')
+        const columns = [{ name: 'a', ...first }]
+        const rows = [[1]]
+        ws.addTable({
+          name: 'table',
+          ref: 'A1',
+          totalsRow: true,
+          columns,
+          rows,
+        })
+        const table = ws.getTable('table')
+        table.addColumn({ name: 'b', ...added }, [2], 0)
+        table.commit()
+        const [ws2] = (await saveAndLoad(wb)).worksheets
+        ;[ws, ws2].forEach((sheet) => {
+          const labels = ['A3', 'B3'].map((ref) => sheet.getCell(ref).value)
+          if (added.totalsRowFunction) labels[0] = undefined
+          expect(labels).to.deep.equal([...expected])
+        })
+        const xml = (await partsOf(wb))('xl/tables/table1.xml')
+        const [, label] = /name="a"(?:.*?totalsRowLabel="(.*?)")?/.exec(xml)
+        expect(label || null).to.equal(expected[1])
+      })
+    })
+
+    it('adds a column next to short rows', () => {
+      const columns = [{ name: 'a' }, { name: 'b' }, { name: 'c' }]
+      const [ws, table] = addTable([[1], [2, 3, 4]], columns)
+      ws.getCell('B2').value = 'typed'
+      table.addColumn({ name: 'new' }, [5, 6])
+      table.addColumn({ name: 'new2' }, [7, 8], 3)
+      table.commit()
+      expect(ws.getRow(2).values.slice(1)).to.deep.equal([1, 'typed', , 7, 5])
+      expect(ws.getRow(3).values.slice(1)).to.deep.equal([2, 3, 4, 8, 6])
+    })
+
+    it('can get another worksheet', () => {
+      const [, table] = addTable([[1]], [{ name: 'a' }])
+      const [ws] = addTable([[1]], [{ name: 'a' }])
+      table.worksheet = ws
+      expect(table.worksheet).to.equal(ws)
+      expect(JSON.parse(JSON.stringify(table)).table.name).to.equal('table')
+    })
+
+    it('can be made in a clone of the workbook', () => {
+      const [ws] = addTable([[1]], [{ name: 'a' }])
+      const [ws2] = cloneDeep(ws.workbook).worksheets
+      const table = ws2.getTable('table')
+      table.addRow([2])
+      table.name = 'clone'
+      table.commit()
+      expect(ws2.getCell('A3').value).to.equal(2)
+      expect(ws2.getTable('clone')).to.equal(table)
+      expect(ws.getCell('A3').value).to.equal(null)
+    })
+
+    it('changes neither the rows of others nor another table', async () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      const columns = [{ name: 'a' }, { name: 'b', totalsRowFunction: 'sum' }]
+      const rows = Array(3).fill([1, 2])
+      const [jan, feb] = ['A1', 'E1'].map((ref) =>
+        ws.addTable({ name: `t${ref}`, ref, totalsRow: true, columns, rows }),
+      )
+      jan.name = 'jan'
+      expect(ws.getCell('B5').formula).to.equal('SUBTOTAL(109,jan[b])')
+      jan.removeColumns(0)
+      jan.commit()
+      expect(ws.getColumn(1).values.slice(0, 5)).to.deep.equal([, 'b', 2, 2, 2])
+      jan.addColumn({ name: 'c' }, [7, 8, 9])
+      jan.commit()
+      expect(ws.getColumn(2).values.slice(0, 5)).to.deep.equal([, 'c', 7, 8, 9])
+      feb.commit()
+      expect(ws.getRow(2).values).to.deep.equal([, 2, 7, , , 1, 2])
+      const partOf = await partsOf(ws.workbook)
+      const xml = [1, 2]
+        .map((n) => partOf(`xl/tables/table${n}.xml`))
+        .find((part) => part.includes('name="tE1"'))
+      expect(xml).to.contain('ref="E1:F5"').and.contain('count="2"')
+    })
+
+    // (sheets of a file can share one with a long formula)
+    it('are not slow to save with a long formula', async () => {
+      const wb = new ExcelJS.Workbook()
+      const calculatedColumnFormula = `${'B1+'.repeat(100000)}1`
+      const columns = [{ name: 'a', calculatedColumnFormula }]
+      const tables = [{ name: 'table', tableRef: 'A1:A2', columns, style: {} }]
+      for (let i = 0; i < 60; i++) {
+        const ws = wb.addWorksheet(`sheet${i}`)
+        ws.model = { ...ws.model, isLoaded: true, tables }
+      }
+      const partOf = await partsOf(wb)
+      expect(partOf('xl/tables/table60.xml')).to.contain('B1+B1+1<')
+    })
+
+    it('removes only what a new style does not have', () => {
+      const style = { numFmt: '0.00', ...bold }
+      const [ws, table] = addTable([[1]], [{ name: 'a', style }])
+      ws.getCell('A2').alignment = { horizontal: 'center' }
+      table.getColumn(0).style = { numFmt: '0%' }
+      table.commit()
+      expect(ws.getCell('A2').style).to.deep.equal({
+        numFmt: '0%',
+        alignment: { horizontal: 'center' },
+      })
+    })
+
+    it('has the names of columns with a property called column', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      const columns = [{ name: 'Quantity', column: 'qty' }]
+      ws.addTable({ name: 'table', ref: 'A1', columns, rows: [[1]] })
+      wb.addWorksheet('copy').model = { ...ws.model, name: 'copy' }
+      const partOf = await partsOf(wb)
+      ;[1, 2].forEach((n) => {
+        expect(partOf(`xl/tables/table${n}.xml`)).to.contain('name="Quantity"')
+      })
+    })
+  })
+
+  it('writes the default rank for null', async () => {
+    const rule = { type: 'top10', rank: null, style: { font: { bold: true } } }
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').addConditionalFormatting({
+      ref: 'A1:A5',
+      rules: [rule],
+    })
+    const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    expect(xml).to.contain(' rank="10"')
+  })
+
+  it('writes whole numbers for ranks and the lengths of bars', async () => {
+    const bar = {
+      type: 'dataBar',
+      gradient: false,
+      cfvo: [{ type: 'min' }, { type: 'max' }],
+      color: { argb: 'FF00FF00' },
+    }
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ;[2.5, '7', '20%', NaN].forEach((rank) => {
+      const rule = { type: 'top10', rank, style: { font: { bold: true } } }
+      ws.addConditionalFormatting({ ref: 'A1:A5', rules: [rule] })
+    })
+    ;[12.5, '10%', NaN].forEach((minLength) => {
+      const rule = { ...bar, minLength, maxLength: 87.5 }
+      ws.addConditionalFormatting({ ref: 'A1:A5', rules: [rule] })
+    })
+    const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    const ranks = [...xml.matchAll(/ rank="(.*?)"/g)].map(([, rank]) => rank)
+    expect(ranks).to.deep.equal(['2', '7', '20', '10'])
+    ;['<dataBar', '<x14:dataBar'].forEach((tag) => {
+      const lengths = `${tag} minLength="(.*?)" maxLength="(.*?)"`
+      expect(
+        [...xml.matchAll(new RegExp(lengths, 'g'))].map((m) => m.slice(1)),
+      ).to.deep.equal([
+        ['12', '87'],
+        ['10', '87'],
+        ['0', '87'],
+      ])
+    })
+  })
+
+  ;[false, true].forEach((date1904) => {
+    it(`writes numbers for the dates of a rule, 1904: ${date1904}`, async () => {
+      const formulae = [new Date('2024-01-01'), new Date(NaN)]
+      const rule = {
+        type: 'cellIs',
+        operator: 'between',
+        formulae,
+        style: { font: { bold: true } },
+      }
+      const wb = new ExcelJS.Workbook()
+      wb.properties.date1904 = date1904
+      wb.addWorksheet('sheet').addConditionalFormatting({
+        ref: 'A1:A5',
+        rules: [rule],
+      })
+      const [{ rules }] = (await saveAndLoad(wb)).worksheets[0]
+        .conditionalFormattings
+      expect(rules[0].formulae).to.deep.equal([
+        date1904 ? '43830' : '45292',
+        '#NUM!',
+      ])
+      expect(rule.formulae).to.equal(formulae)
+    })
+  })
+
+  // (LibreOffice ignores the page setup if a file has it)
+  it('adds no usePrinterDefaults to the page setup of a file', async () => {
+    const wb = new ExcelJS.Workbook()
+    const pageSetup = { paperSize: 8, orientation: 'landscape' }
+    wb.addWorksheet('sheet', { pageSetup })
+    const wb2 = await saveAndLoad(wb)
+    const xml = (await partsOf(wb2))('xl/worksheets/sheet1.xml')
+    expect(xml).to.contain('paperSize="8"')
+    expect(xml).to.not.contain('usePrinterDefaults')
+  })
+
+  it('can save a workbook twice at the same time', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ;['one', 'two', 'three'].forEach((text, i) => {
+      ws.addRow([text]).getCell(1).numFmt = `0.${'0'.repeat(i + 1)}`
+    })
+    const first = wb.xlsx.writeBuffer()
+    ws.getCell('A1').value = 1
+    ws.getCell('A1').style = {}
+    const second = wb.xlsx.writeBuffer()
+    const cells = await Promise.all(
+      [first, second].map(async (buffer) => {
+        const [ws2] = (await load(await buffer)).worksheets
+        return ['A1', 'A2', 'A3'].map((ref) => {
+          const { value, numFmt } = ws2.getCell(ref)
+          return [value, numFmt]
+        })
+      }),
+    )
+    const rest = [
+      ['two', '0.00'],
+      ['three', '0.000'],
+    ]
+    expect(cells).to.deep.equal([
+      [['one', '0.0'], ...rest],
+      [[1, undefined], ...rest],
+    ])
+  })
+
+  it('takes a negative count of a splice for 0', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.addRows([
+      [1, 2, 3],
+      [4, 5, 6],
+      [7, 8, 9],
+    ])
+    const valuesOf = () =>
+      ws
+        .getSheetValues()
+        .slice(1)
+        .map((row) => row.slice(1))
+    const values = valuesOf()
+    ws.spliceRows(2, -1)
+    ws.spliceColumns(2, -1)
+    ws.getRow(1).splice(2, -1)
+    expect(valuesOf()).to.deep.equal(values)
+    ws.spliceRows(2, -2, [0])
+    ws.getRow(1).splice(2, -2, 'x')
+    expect(valuesOf()).to.deep.equal([[1, 'x', 2, 3], [0], ...values.slice(1)])
+  })
+
+  describe('pivot tables', () => {
+    const addPivotTable = (wb = new ExcelJS.Workbook(), unused = []) => {
+      const sourceSheet = wb.addWorksheet('source')
+      sourceSheet.addRows([
+        ['A', 'B', 'C', ...unused],
+        ['a', 'x', 1],
+        ['b', 'y', 2],
+      ])
+      const ws = wb.addWorksheet('pivot')
+      ws.addPivotTable({
+        sourceSheet,
+        rows: ['A'],
+        columns: ['B'],
+        values: ['C'],
+        metric: 'sum',
+      })
+      return { wb, sourceSheet, ws }
+    }
+
+    it('have the values that the source has when it is saved', async () => {
+      const { wb, sourceSheet } = addPivotTable()
+      sourceSheet.addRow(['c', 'z', 3])
+      sourceSheet.getCell('A1').value = 'new'
+      sourceSheet.getCell('A2').value = 'aa'
+      const partOf = await partsOf(wb)
+      const xml = partOf('xl/pivotCache/pivotCacheDefinition1.xml')
+      expect(
+        [...xml.matchAll(/<s v="(.*?)"/g)].map(([, value]) => value),
+      ).to.deep.equal(['aa', 'b', 'c', 'x', 'y', 'z'])
+    })
+
+    it('have a model that can be cloned', () => {
+      const { ws } = addPivotTable()
+      const [{ cacheFields }] = structuredClone(ws.model.pivotTables)
+      expect(cacheFields[0].sharedItems).to.deep.equal(['a', 'b'])
+    })
+
+    // what each field has, and the fields of the rows, columns and values
+    const fieldsOf = async (wb) => {
+      const partOf = await partsOf(wb)
+      const cache = partOf('xl/pivotCache/pivotCacheDefinition1.xml')
+      const table = partOf('xl/pivotTables/pivotTable1.xml')
+      const names = [...cache.matchAll(/<cacheField name="(.*?)"/g)]
+      const items = [...cache.matchAll(/<s v="(.*?)"/g)]
+      const used = [...table.matchAll(/(?:<field x|fld)="(\d+)"/g)]
+      return [names, items, used].map((list) =>
+        list.map(([, value]) => value).join(),
+      )
+    }
+
+    const CHANGES = {
+      'a new first column': [
+        (sheet) => sheet.spliceColumns(1, 0, ['new', 5, 6]),
+        ['new,A,B,C', 'a,b,x,y', '1,2,3'],
+      ],
+      'a new last column': [
+        (sheet) => (sheet.getColumn(4).values = ['new', 5, 6]),
+        ['A,B,C,new', 'a,b,x,y', '0,1,2'],
+      ],
+      'another name': [
+        (sheet) => (sheet.getCell('A1').value = 'new'),
+        ['new,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+      'no rows': [
+        (sheet) => sheet.spliceRows(2, 2),
+        ['A,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+      'no headers': [
+        (sheet) => sheet.spliceRows(1, 1, []),
+        ['A,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+      'a header less': [
+        (sheet) => (sheet.getCell('C1').value = null),
+        ['A,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+      'an empty header': [
+        (sheet) => (sheet.getCell('B1').value = ''),
+        ['A,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+      'headers that are objects': [
+        (sheet) => {
+          sheet.getCell('A1').value = { richText: [{ text: 'new' }] }
+          sheet.getCell('B1').value = { text: 'B', hyperlink: '#A1' }
+          sheet.getCell('C1').value = { formula: '"C"', result: 'C' }
+        },
+        ['new,B,C', 'a,b,x,y', '0,1,2'],
+      ],
+    }
+    Object.entries(CHANGES).forEach(([title, [change, expected]]) => {
+      it(`follow a source with ${title}`, async () => {
+        const { wb, sourceSheet } = addPivotTable()
+        change(sourceSheet)
+        expect(await fieldsOf(wb)).to.deep.equal(expected)
+      })
+    })
+
+    it('can lose columns and headers that they do not use', async () => {
+      const unused = ['D', 'E', 'F']
+      const { wb, sourceSheet } = addPivotTable(undefined, unused)
+      sourceSheet.spliceColumns(5, 1)
+      expect((await fieldsOf(wb))[0]).to.equal('A,B,C,D,F')
+      sourceSheet.getCell('D1').value = null
+      expect(await fieldsOf(wb)).to.deep.equal([
+        'A,B,C,Column4,F',
+        'a,b,x,y',
+        '0,1,2',
+      ])
+    })
+
+    it('need the columns of their fields', async () => {
+      const CASES = [
+        (sheet) => sheet.spliceColumns(1, 1),
+        // (or new could be the other name of A)
+        (sheet) => {
+          sheet.getCell('A1').value = 'another name'
+          sheet.spliceColumns(1, 0, ['new', 5, 6])
+        },
+      ]
+      const errors = CASES.map((change) => {
+        const { wb, sourceSheet } = addPivotTable()
+        change(sourceSheet)
+        return wb.xlsx.writeBuffer().catch((err) => err.message)
+      })
+      expect(await Promise.all(errors)).to.deep.equal(
+        CASES.map(() => 'The header name "A" was not found in source.'),
+      )
+    })
+
+    it('do not take a column for one that is gone', async () => {
+      const { wb, sourceSheet } = addPivotTable()
+      // (two without a header, so the last one moves)
+      sourceSheet.spliceColumns(2, 1, [null, 'x'], [null, 'y'])
+      const error = await wb.xlsx.writeBuffer().catch((e) => e)
+      expect(error.message).to.equal(
+        'The header name "B" was not found in source.',
+      )
+    })
+
+    describe('of a copied workbook', () => {
+      const cacheOf = async (wb) =>
+        (await partsOf(wb))('xl/pivotCache/pivotCacheDefinition1.xml')
+
+      it('read the sheet in the copy', async () => {
+        const { wb } = addPivotTable()
+        const copy = new ExcelJS.Workbook()
+        copy.model = wb.model
+        // (or its own model)
+        ;[copy, Object.assign(copy, { model: copy.model })].forEach(
+          (book, i) => {
+            const sheet = book.worksheets[0]
+            sheet.name = `new name ${i}`
+            sheet.getCell('A2').value = `value ${i}`
+          },
+        )
+        const cache = await cacheOf(copy)
+        expect(cache).to.contain('sheet="new name 1"').and.contain('"value 1"')
+        const old = await cacheOf(wb)
+        expect(old).to.contain('sheet="source"').and.contain('<s v="a"')
+      })
+
+      it('find the sheet whatever its number is', async () => {
+        const wb = new ExcelJS.Workbook()
+        wb.addWorksheet('removed')
+        wb.addWorksheet('other')
+        const { sourceSheet } = addPivotTable(wb)
+        wb.removeWorksheet('removed')
+        const { model } = wb
+        const copy = new ExcelJS.Workbook()
+        copy.model = {
+          ...model,
+          worksheets: model.worksheets.map((ws, i) => ({ ...ws, id: i + 1 })),
+        }
+        copy.getWorksheet('source').getCell('A2').value = 'new'
+        expect(await cacheOf(copy)).to.contain('<s v="new"')
+
+        // (another one has its number now)
+        wb.removeWorksheet(sourceSheet.id)
+        wb.addWorksheet('last').getCell('A1').value = 'x'
+        copy.model = wb.model
+        expect(await cacheOf(copy)).to.contain('sheet="source"')
+      })
+    })
+
+    it('are saved from a proxy that is new at each read', async () => {
+      const wb = inProxy(new ExcelJS.Workbook(), { isNew: true })
+      addPivotTable(wb)
+      wb.addWorksheet('removed').destroy()
+      const partOf = await partsOf(wb)
+      expect(partOf('xl/worksheets/_rels/sheet2.xml.rels')).to.include('pivot')
+      expect(partOf('xl/worksheets/sheet3.xml')).to.be.undefined()
+
+      wb.removeWorksheet('pivot')
+      const { pivotTables } = wb
+      expect(pivotTables).to.have.lengthOf(0)
+    })
+
+    it('can have fields whose headers are objects', async () => {
+      const wb = new ExcelJS.Workbook()
+      const sourceSheet = wb.addWorksheet('source')
+      const link = { text: 'B', hyperlink: 'https://a.example' }
+      sourceSheet.addRows([
+        [{ richText: [{ text: 'A' }] }, link, { formula: 'D1', result: 'C' }],
+        ['a', 'x', 1],
+      ])
+      const [rows, columns, values] = [['A'], ['B'], ['C']]
+      const model = { sourceSheet, rows, columns, values, metric: 'sum' }
+      wb.addWorksheet('pivot').addPivotTable(model)
+      expect(await fieldsOf(wb)).to.deep.equal(['A,B,C', 'a,x', '0,1,2'])
+    })
+
+    it('belong to one sheet only', async () => {
+      const { wb, ws } = addPivotTable()
+      wb.addWorksheet('copy').model = { ...ws.model, name: 'copy' }
+      const partOf = await partsOf(wb)
+      const rels = [2, 3].map((n) =>
+        partOf(`xl/worksheets/_rels/sheet${n}.xml.rels`),
+      )
+      expect(rels[0]).to.contain('pivotTable1.xml')
+      expect(rels[1] || '').to.not.contain('pivotTable1.xml')
+    })
+  })
+
+  it('writes an icon set with an empty list of icons as a plain one', async () => {
+    const cfvo = [0, 33, 67].map((value) => ({ type: 'percent', value }))
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').addConditionalFormatting({
+      ref: 'A1:A5',
+      rules: [{ type: 'iconSet', iconSet: '3Stars', icons: [], cfvo }],
+    })
+    const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    expect(xml).to.contain('<x14:iconSet iconSet="3Stars">')
+  })
+
+  it('reads the margins of a note in each unit', async () => {
+    const wb = new ExcelJS.Workbook()
+    const texts = [{ text: 'note', font: { bold: true } }]
+    wb.addWorksheet('sheet').getCell('A1').note = { texts }
+    const insets = ['.1in,.05in,.1in,.05in', '7.2pt,1.3mm, 0.25cm ,0.13CM']
+    const notes = await Promise.all(
+      insets.map(async (inset) => {
+        const wb2 = await loadEdited(wb, (xml) =>
+          xml.replace(/inset="[^"]*"/, `inset="${inset}"`),
+        )
+        return wb2.worksheets[0].getCell('A1').note.margins.inset
+      }),
+    )
+    expect(notes).to.deep.equal(insets.map(() => [0.25, 0.13, 0.25, 0.13]))
+  })
+
+  it('has the text of a link with an error', async () => {
+    const wb = new ExcelJS.Workbook()
+    const link = { text: { error: '#N/A' }, hyperlink: 'http://a.example/' }
+    wb.addWorksheet('sheet').getCell('A1').value = link
+    expect((await saveAndLoad(wb)).worksheets[0].getCell('A1').text).to.equal(
+      '#N/A',
+    )
+  })
+
+  it('keeps a width that is the same as the default', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet', { properties: { defaultColWidth: 12 } })
+    ws.getColumn(1).width = 12
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    expect(ws2.getColumn(1).width).to.equal(12)
+  })
+
+  it('loads the notes of a sheet whose buttons have line breaks', async () => {
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').getCell('A1').note = 'note'
+    // (Excel closes none of them)
+    const TEXTS = ['a<br>b<BR >c<br/>d', 'a<br></br>b<br> </br >c<br/>d']
+    const books = TEXTS.map((text) =>
+      loadEdited(wb, (xml, path) =>
+        path.endsWith('.vml')
+          ? xml.replace('</v:textbox>', `<div>${text}</div></v:textbox>`)
+          : xml,
+      ),
+    )
+    ;(await Promise.all(books)).forEach((wb2) => {
+      expect(wb2.worksheets[0].getCell('A1').note).to.equal('note')
+    })
+  })
+
+  // (the parser keeps all that it has read from a part of the text)
+  it('reads the notes of a sheet in small parts', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const inset = [0.1, 0.2, 0.3, 0.4]
+    const note = {
+      texts: [{ font: { bold: true }, text: 'note' }],
+      margins: { insetmode: 'custom', inset },
+    }
+    for (let i = 1; i <= 50; i++) ws.getCell(i, 1).note = note
+    const { parseStream } = VmlNotesXform.prototype
+    let lengths
+    VmlNotesXform.prototype.parseStream = function (parts) {
+      lengths = [...parts].map((part) => part.length)
+      return parseStream.call(this, parts)
+    }
+    try {
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      for (let i = 1; i <= 50; i++) {
+        expect(ws2.getCell(i, 1).note.margins.inset).to.deep.equal(inset)
+      }
+    } finally {
+      delete VmlNotesXform.prototype.parseStream
+    }
+    expect(lengths.length).to.be.above(1)
+    expect(Math.max(...lengths)).to.be.below(20000)
+  })
+
+  it('merges new cells of a sheet in a proxy', () => {
+    const ws = inProxy(new ExcelJS.Workbook().addWorksheet('sheet'))
+    ws.mergeCells('A1:B2')
+    ws.mergeCells('D1:D1048576')
+    ws.getCell('A1').value = 'a'
+    ws.getCell('D1').value = 'd'
+    expect(ws.getCell('B2').value).to.equal('a')
+    expect(ws.getCell('D9').value).to.equal('d')
+
+    ws.unMergeCells('D1')
+    ws.getCell('D10').value = 10
+    expect(ws.getCell('D1').value).to.equal('d')
+    expect(ws.getCell('B2').value).to.equal('a')
+  })
+
+  it('reads a circle of shared formulas in a proxy', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const { findCell } = ws
+    let count = 0
+    ws.findCell = function find(...args) {
+      count++
+      if (count > 99) throw new Error('It never ends')
+      return findCell.apply(this, args)
+    }
+    ws.getCell('A1').value = { sharedFormula: 'A2' }
+    ws.getCell('A2').value = { sharedFormula: 'A1' }
+    const { formula } = inProxy(ws, { isNew: true }).getCell('A1')
+    expect(formula).to.be.undefined()
+  })
+
+  it('renames a sheet and a table in a proxy', () => {
+    const wb = inProxy(new ExcelJS.Workbook())
+    const ws = wb.addWorksheet('a')
+    ws.getCell('B2').name = 'name'
+    ws.name = 'A'
+    ws.name = 'b'
+    const names = [{ name: 'name', ranges: ['b!$B$2'] }]
+    expect(wb.definedNames.model).to.deep.equal(names)
+
+    const columns = [{ name: 'x' }]
+    ws.addTable({ name: 'old', ref: 'D1', columns, rows: [[1]] })
+    const table = wb.getWorksheet('b').getTable('old')
+    table.name = 'Old'
+    table.name = 'new'
+    expect(ws.getTable('old')).to.be.undefined()
+    expect(ws.getTable('new').name).to.equal('new')
+    ws.addTable({ name: 'other', ref: 'F1', columns, rows: [[1]] })
+    expect(() => {
+      ws.getTable('other').name = 'NEW'
+    }).to.throw('Table name already exists: NEW')
+  })
+
+  it('moves the formulas of a validation in a proxy', async () => {
+    const wb = inProxy(new ExcelJS.Workbook())
+    const { dataValidations } = wb.addWorksheet('sheet')
+    dataValidations.add('A1:A9', { type: 'custom', formulae: ['B1>1'] })
+    dataValidations.remove('A1')
+    const { add } = dataValidations
+    add.call(dataValidations, 'C1:C5000', { type: 'whole', formulae: [1, 2] })
+    wb.worksheets[0].getCell('C9').dataValidation = undefined
+    const [ws] = (await saveAndLoad(wb)).worksheets
+    expect(ws.getCell('A2').dataValidation.formulae).to.deep.equal(['B2>1'])
+    const found = ['C8', 'C9', 'C10'].map((a) => ws.getCell(a).dataValidation)
+    expect(found.map((dv) => dv?.type)).to.deep.equal(['whole', , 'whole'])
+  })
+
+  it('merges and fills a range in small letters', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.addRows([['a', 'b'], ['c'], ['d']])
+    ws.mergeCells('c1:d3')
+    ws.fillFormula('b2:b3', 'A1&"x"')
+    ws.getCell('e1').value = 'e'
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    expect(ws2.model.merges).to.deep.equal(['C1:D3'])
+    expect(ws2.getColumn(1).values).to.deep.equal([, 'a', 'c', 'd'])
+    expect(ws2.getCell('B3').formula).to.equal('A2&"x"')
+    expect(ws2.getCell('E1').value).to.equal('e')
+  })
+
+  it('streams an image from any kind of bytes', async () => {
+    const bytes = Uint8Array.of(1, 2, 3)
+    const list = [Buffer.from(bytes), bytes, bytes.buffer]
+    const buffers = [...list, bytes.subarray(1), Readable.from([bytes])]
+    const files = unzipSync(
+      await stream((ws, wb) => {
+        buffers.forEach((buffer) => wb.addImage({ buffer, extension: 'png' }))
+      }),
+    )
+    const images = buffers.map((buffer, i) => [
+      ...files[`xl/media/image${i}.png`],
+    ])
+    const all = [...bytes]
+    expect(images).to.deep.equal([all, all, all, [2, 3], all])
+  })
+
+  describe('rows at the end of a sheet', () => {
+    const LAST = 1048576
+    const CHANGES = {
+      'gets a row': (ws) => ws.addRow(['new']),
+      'inserts a row': (ws) => ws.insertRow(1, ['new']),
+      'inserts rows in place of one': (ws) => ws.spliceRows(1, 1, [], ['new']),
+      'copies the last row': (ws) => ws.duplicateRow(LAST, 1),
+      'gets a cell': (ws) => ws.getCell(LAST + 1, 1),
+      'gets a merge': (ws) => ws.mergeCells(LAST, 2, LAST + 1, 2),
+    }
+    Object.entries(CHANGES).forEach(([title, change]) => {
+      it(`stay the last ones if the sheet ${title}`, () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.addRow(['first'])
+        ws.getCell(LAST, 1).value = 'last'
+        expect(() => change(ws)).to.throw(`Row ${LAST + 1} is out of bounds`)
+        expect(ws.rowCount).to.equal(LAST)
+        expect(ws.getCell('A1').value).to.equal('first')
+        expect(ws.getCell(LAST, 1).value).to.equal('last')
+        expect(ws.getCell(LAST, 2).isMerged).to.be.false()
+      })
+    })
+
+    it('give way to a new one if they have no values', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.addRow(['first'])
+      ws.getRow(LAST).height = 20
+      expect(ws.addRow(['new']).number).to.equal(2)
+      ws.getRow(LAST).height = 20
+      ws.insertRow(1, ['top'])
+      expect(ws.rowCount).to.equal(3)
+    })
+
+    it('give way to a new one, but not the rows before a gap', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.addRow(['first'])
+      ;[2, 3, LAST - 1, LAST].forEach((n) => (ws.getRow(n).height = 20))
+      expect(ws.addRow(['new']).number).to.equal(4)
+      expect(ws.getRow(2).height).to.equal(20)
+      expect(ws.rowCount).to.equal(4)
+    })
+  })
+
+  it('has the first cell of a table in a file', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const columns = [{ name: 'a' }, { name: 'b' }]
+    ws.addTable({ name: 'table', ref: 'B3', columns, rows: [[1, 2]] })
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    expect(ws2.getTable('table').ref).to.equal('B3')
+  })
+
+  it('gives a new date the default style of a file', async () => {
+    const wb = new ExcelJS.Workbook()
+    wb.addWorksheet('sheet').getCell('A1').value = 1
+    const dates = ['General', '0.00', 'yyyy'].map(async (numFmt) => {
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml
+          .replace(
+            /<numFmts.*?<\/numFmts>|(?=<fonts)/,
+            `<numFmts count="1"><numFmt numFmtId="200" formatCode="${numFmt}"/></numFmts>`,
+          )
+          .replace(
+            /(<cellXfs[^>]*>)<xf .*?\/>/,
+            '$1<xf numFmtId="200" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment wrapText="1"/></xf>',
+          ),
+      )
+      const date = new Date(Date.UTC(2020, 1, 1))
+      wb2.worksheets[0].getCell('B1').value = date
+      const cell = (await saveAndLoad(wb2)).worksheets[0].getCell('B1')
+      expect(cell.value).to.deep.equal(date)
+      expect(cell.alignment).to.deep.equal({ wrapText: true })
+      return cell.numFmt
+    })
+    expect(await Promise.all(dates)).to.deep.equal([
+      'mm-dd-yy',
+      'mm-dd-yy',
+      'yyyy',
+    ])
+  })
+
+  it('has no editAs by default for a picture with a size', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const imageId = wb.addImage({ buffer: Buffer.from('x'), extension: 'png' })
+    const EDIT_AS = [undefined, 'oneCell', 'absolute']
+    EDIT_AS.forEach((editAs) => {
+      const tl = { col: 0, row: 0 }
+      ws.addImage(imageId, { tl, ext: { width: 9, height: 9 }, editAs })
+    })
+    const xml = (await partsOf(wb))('xl/drawings/drawing1.xml')
+    expect(xml.match(/<xdr:oneCellAnchor.*?>/g)).to.deep.equal([
+      '<xdr:oneCellAnchor>',
+      '<xdr:oneCellAnchor>',
+      '<xdr:oneCellAnchor editAs="absolute">',
+    ])
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    expect(ws2.getImages().map(({ range }) => range.editAs)).to.deep.equal([
+      'oneCell',
+      'oneCell',
+      'absolute',
+    ])
+  })
+
+  it('writes a filter without rows', async () => {
+    const add = (ws) => {
+      ws.autoFilter = { from: { column: 1 }, to: { row: null, column: 3 } }
+    }
+    const wb = new ExcelJS.Workbook()
+    add(wb.addWorksheet('sheet'))
+    ;[await wb.xlsx.writeBuffer(), await stream(add)].forEach((buffer) => {
+      expect(sheetOf(buffer)).to.contain('<autoFilter ref="A:C"/>')
+    })
+  })
+
+  it('saves the picture of a frozen model', async () => {
+    const wb = new ExcelJS.Workbook()
+    const image = { buffer: Buffer.from('image'), extension: 'png' }
+    wb.addWorksheet('sheet').addImage(wb.addImage(image), 'A1:B2')
+    const { model } = wb
+    model.media.forEach(Object.freeze)
+    const copy = new ExcelJS.Workbook()
+    copy.model = model
+    const wb2 = await saveAndLoad(copy)
+    expect(wb2.getImage(0).buffer.toString()).to.equal('image')
+  })
+
+  it('gives each table a first cell of its own', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const columns = [{ name: 'x' }]
+    ws.addTable({ name: 't', ref: 'B2', columns, rows: [[1]] })
+    const { tl } = ws.model.tables[0]
+    tl.row += 10
+    const { row } = new ExcelJS.Workbook().addWorksheet('other').getCell('B2')
+    // (or it is another one in all other specs)
+    tl.row -= 10
+    expect(row).to.equal(2)
+  })
+
+  it('takes a model with a frozen list of columns', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const cols = [
+      { min: 2, max: 2, width: 20 },
+      { min: 1, max: 1, width: 10 },
+    ]
+    ws.model = { ...ws.model, cols: Object.freeze(cols) }
+    expect([1, 2].map((n) => ws.getColumn(n).width)).to.deep.equal([10, 20])
+  })
+
+  // (or a file whose columns go up to the last one takes all memory)
+  it('shares the getters of columns', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const gettersOf = (column) =>
+      Object.values(Object.getOwnPropertyDescriptors(column))
+        .map(({ get }) => get)
+        .filter(Boolean)
+    const getters = gettersOf(ws.getColumn(1))
+    gettersOf(ws.getColumn(2)).forEach((get, i) => {
+      expect(get).to.equal(getters[i])
+    })
+  })
+
+  it('merges cells again after a change', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const merge = (range) => () => ws.mergeCells(range)
+    merge('A1:B2')()
+    merge('D1:E2')()
+    expect(merge('B2:C3')).to.throw('Cannot merge already merged cells')
+    ws.unMergeCells('A1')
+    merge('B2:C3')()
+    expect(merge('A1:B2')).to.throw('Cannot merge already merged cells')
+    merge('A3:A4')()
+    expect(ws.model.merges).to.have.members(['B2:C3', 'D1:E2', 'A3:A4'])
+  })
+
+  // (many programs do so for each merge of the sheet that they copy)
+  it('merges cells of a copied sheet again', () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const RANGES = ['A1:B2', 'A4:C4', 'E1:E1048576']
+    RANGES.forEach((range) => ws.mergeCells(range))
+    ws.getCell('A4').value = 'title'
+    const copy = wb.addWorksheet('copy')
+    copy.model = { ...ws.model, id: copy.id, name: 'copy' }
+    RANGES.forEach((range) => copy.mergeCells(range))
+    expect(copy.model.merges).to.have.members(RANGES)
+    expect(copy.getCell('C4').value).to.equal('title')
+
+    // or others
+    const copy2 = wb.addWorksheet('copy2')
+    copy2.model = { ...ws.model, id: copy2.id, name: 'copy2' }
+    ;['B2:C2', 'A4:D4', 'E5:F5'].forEach((range) => copy2.mergeCells(range))
+    expect(copy2.model.merges).to.have.members(['B2:C2', 'A4:D4', 'E5:F5'])
+    expect(copy2.getCell('A2').isMerged).to.be.false()
+    expect(() => copy2.mergeCells('F5:F6')).to.throw('already merged')
+    expect(() => ws.mergeCells('A2:A3')).to.throw('already merged')
+  })
+
+  Object.entries({
+    'the document': [new ExcelJS.Workbook(), 2500],
+    'a streaming writer': [new ExcelJS.stream.xlsx.WorkbookWriter(), 20000],
+  }).forEach(([title, [wb, count]]) => {
+    it(`is not slow to splice many rows with merges in ${title}`, function () {
+      this.timeout(5000)
+      const ws = wb.addWorksheet('sheet')
+      for (let n = 1; n <= count; n++) ws.mergeCells(n, 1, n, 3)
+      for (let n = 1; n <= count; n++) {
+        ws.getRow(n).splice(2, 1)
+        ws.mergeCells(n, 5, n, 6)
+      }
+      expect(ws.getCell(count, 2).master.address).to.equal(`A${count}`)
+      expect(ws.getCell(count, 3).isMerged).to.be.false()
+    })
+  })
+
+  it('merges cells again that a program has taken out of the list', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.mergeCells('A1:C1')
+    ws._merges = {}
+    ws.mergeCells('A1:C1')
+    delete ws._merges.A1
+    ws.mergeCells('A1:D2')
+    expect(ws.model.merges).to.deep.equal(['A1:D2'])
+    expect(ws.getCell('D2').master.address).to.equal('A1')
+  })
+
+  it('merges the cells where a merge was before it moved', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    ws.mergeCells('A2:B3')
+    ws.insertRow(1, ['new'])
+    ws.mergeCells('A2:B2')
+    expect(ws.getCell('B2').master.address).to.equal('A2')
+    expect(ws.getCell('B4').master.address).to.equal('A3')
+
+    ws.mergeCells('D1:E1')
+    ws.spliceColumns(4, 2)
+    ws.mergeCells('D1:E1')
+    expect(ws.getCell('E1').master.address).to.equal('D1')
+  })
+
+  it('merges only the cells it should where another merge has moved to', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.mergeCells('A2:C2')
+    ws.mergeCells('A3:C4')
+    ws.insertRows(1, [['new'], ['new']])
+    ws.mergeCells('B4:B5')
+
+    const wb2 = await saveAndLoad(wb)
+    expect(wb2.getWorksheet('sheet').model.merges).to.deep.equal(['B4:B5'])
+  })
+
+  it('merges no cells beside those that a merge has lost', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const throws = (range) => {
+      expect(() => ws.mergeCells(range)).to.throw(
+        'Cannot merge already merged cells',
+      )
+    }
+    ws.mergeCells('A1:A3')
+    ws.getRow(2).values = ['own']
+    throws('A2:B2')
+
+    ws.mergeCells('F10:H11')
+    ws.spliceColumns(4, 0, ['new'])
+    throws('D11:F12')
+  })
+
+  it('merges a cell that gets the model of a merged one', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.mergeCells('B2:C3')
+    ws.getCell('B2').value = 'title'
+    const copy = wb.addWorksheet('copy')
+    ws.eachRow((row, n) => {
+      row.eachCell({ includeEmpty: true }, (cell, col) => {
+        copy.getCell(n, col).model = cell.model
+      })
+    })
+    ws.getRow(3).eachCell((cell, col) => {
+      copy.getCell(8, col + 1).model = cell.model
+    })
+    expect(copy.getCell('C3').value).to.equal('title')
+    // (at another place there can be another merge, or cells with values)
+    expect(copy.getCell('D8').isMerged).to.be.false()
+    copy.getCell('D2').model = ws.getCell('C3').model
+    copy.mergeCells('B2:C3')
+    const wb2 = await saveAndLoad(wb)
+    expect(wb2.getWorksheet('copy').model.merges).to.deep.equal(['B2:C3'])
+
+    const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const cell = writer.addWorksheet('sheet').getCell('C3')
+    cell.model = ws.getCell('C3').model
+    expect(cell.isMerged).to.be.false()
+  })
+
+  describe('shared formulas', () => {
+    // the formulas of a sheet, which are the same in its file and after a load
+    const allFormulasOf = async (ws) => {
+      const list = (sheet) => {
+        const formulas = {}
+        sheet.eachRow((row) => {
+          row.eachCell(({ address, formula }) => {
+            if (formula) formulas[address] = formula
+          })
+        })
+        return formulas
+      }
+      const formulas = list(ws)
+      const wb = ws.workbook
+      const n = wb.worksheets.findIndex(({ name }) => name === ws.name) + 1
+      const xml = (await partsOf(wb))(`xl/worksheets/sheet${n}.xml`)
+      expect(formulasIn(xml)).to.deep.equal(formulas)
+      const ws2 = (await saveAndLoad(wb)).getWorksheet(ws.name)
+      expect(list(ws2)).to.deep.equal(formulas)
+      return formulas
+    }
+
+    // those of a column
+    const formulasOf = async (ws, col = 2) => {
+      await allFormulasOf(ws)
+      return Array.from(
+        { length: ws.rowCount },
+        (none, i) => ws.getCell(i + 1, col).formula,
+      )
+    }
+
+    const fill = () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.addRows([[1], [2], [3], [4]])
+      ws.fillFormula('B1:B4', 'A1*2', [2, 4, 6, 8])
+      return ws
+    }
+
+    it('keep their text if the numbers of a splice are text', async () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.fillFormula('B2:F2', 'A1*2')
+      ws.getRow(2).splice('2', '1')
+      expect(await allFormulasOf(ws)).to.deep.equal({
+        B2: 'B1*2',
+        C2: 'C1*2',
+        D2: 'D1*2',
+        E2: 'E1*2',
+      })
+    })
+
+    it('keep their text if a value changes them in a splice', async () => {
+      const ws = fill()
+      const other = ws.workbook.addWorksheet('other')
+      // a getter of each value that is inserted
+      const change = (value) => ({
+        get richText() {
+          ws.getCell('B1').value = value
+          return [{ text: 'x' }]
+        },
+      })
+      other.addRow([1, 2, 3])
+      other.spliceRows(1, 0, [change(5)])
+      ws.fillFormula('B1:B4', 'A1*2')
+      other.getRow(2).splice(1, 0, change(6))
+      ws.fillFormula('B1:B4', 'A1*2')
+      other.spliceColumns(1, 0, [change(7)])
+      expect(await formulasOf(ws)).to.deep.equal([
+        undefined,
+        'A2*2',
+        'A3*2',
+        'A4*2',
+      ])
+    })
+
+    it('keep their text in copied rows', async () => {
+      const ws = fill()
+      const copy = ws.workbook.addWorksheet('copy')
+      ;[1, 2].forEach((n) => {
+        copy.getRow(n + 2).model = { ...ws.getRow(n).model, number: n + 2 }
+        ws.getRow(n + 5).model = { ...ws.getRow(n + 1).model, number: n + 5 }
+      })
+      expect(copy.getCell('B3').value.ref).to.equal('B3:B6')
+      expect(copy.getCell('B4').value.formula).to.equal('A2*2')
+      expect(await formulasOf(copy)).to.deep.equal([, , 'A1*2', 'A2*2'])
+      expect(await formulasOf(ws)).to.deep.equal([
+        ...['A1*2', 'A2*2', 'A3*2', 'A4*2'],
+        ...[, 'A2*2', 'A3*2'],
+      ])
+    })
+
+    it('keep their text in rows that are copied from the last one up', async () => {
+      const ws = fill()
+      const copy = ws.workbook.addWorksheet('copy')
+      ;[4, 3, 2, 1].forEach((n) => {
+        copy.getRow(n + 2).model = { ...ws.getRow(n).model, number: n + 2 }
+      })
+      expect(await formulasOf(copy)).to.deep.equal([, , 'A1*2', ...REST])
+    })
+
+    // the models can also be no longer those of the cells
+    const WAYS_TO_COPY = {
+      'its model': (model) => model,
+      'a copy of its model': cloneDeep,
+    }
+    const COPIES = {
+      'a row': (ws, copyOf) => {
+        ws.getRow(5).model = { ...copyOf(ws.getRow(2).model), number: 5 }
+      },
+      cells: (ws, copyOf) => {
+        ;['B', 'C', 'D'].forEach((letter) => {
+          const { model } = ws.getCell(`${letter}2`)
+          ws.getCell(`${letter}5`).model = copyOf(model)
+        })
+      },
+    }
+    const MOVES = {
+      'a new row': [(ws) => ws.insertRow(4, ['new']), 6],
+      'a row less': [(ws) => ws.spliceRows(3, 1), 4],
+      'a copy of a row': [(ws) => ws.duplicateRow(3, 1, true), 6],
+    }
+    Object.entries(COPIES).forEach(([title, copy]) => {
+      Object.entries(WAYS_TO_COPY).forEach(([way, copyOf]) => {
+        Object.entries(MOVES).forEach(([above, [move, row]]) => {
+          it(`stay in ${title} copied by ${way} with ${above} above`, async () => {
+            const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+            ws.fillFormula('B2:D2', 'A2*2')
+            copy(ws, copyOf)
+            move(ws)
+            expect(await allFormulasOf(ws)).to.deep.equal({
+              ...{ B2: 'A2*2', C2: 'B2*2', D2: 'C2*2' },
+              ...{ [`B${row}`]: 'A2*2', [`C${row}`]: 'B2*2' },
+              [`D${row}`]: 'C2*2',
+            })
+          })
+        })
+      })
+    })
+
+    const REST = ['A2*2', 'A3*2', 'A4*2']
+    const CHANGES = {
+      'a value': (ws) => (ws.getCell('B1').value = 7),
+      'the model of a cell': (ws) =>
+        (ws.getCell('B1').model = ws.getCell('A1').model),
+      'the values of its row': (ws) => (ws.getRow(1).values = [1, 7]),
+      'the model of its row': (ws) =>
+        (ws.getRow(1).model = { number: 1, cells: [] }),
+      'the values of its column': (ws) => (ws.getColumn(2).values = [7]),
+      'a merge': (ws) => ws.mergeCells('A1:B1'),
+    }
+    Object.entries(CHANGES).forEach(([title, change]) => {
+      it(`stay in the other cells if the first one gets ${title}`, async () => {
+        const ws = fill()
+        // (a save numbers them)
+        await formulasOf(ws)
+        change(ws)
+        ws.fillFormula('D1:D4', 'A1+100')
+        expect(await formulasOf(ws)).to.deep.equal([undefined, ...REST])
+      })
+
+      it(`stay without a range if the first one gets ${title}`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.addRows([[1], [2], [3], [4]])
+        ws.getCell('B1').value = { formula: 'A1*2' }
+        ;['B1', 'b1', '$B$1'].forEach((sharedFormula, i) => {
+          ws.getCell(i + 2, 2).value = { sharedFormula }
+        })
+        expect(await formulasOf(ws)).to.deep.equal(['A1*2', ...REST])
+        change(ws)
+        expect(await formulasOf(ws)).to.deep.equal([undefined, ...REST])
+      })
+    })
+
+    const SPLICES = [
+      [[1, 1], { A1: 'B5+1', B1: 'C5+1', C1: 'D5+1' }],
+      [[2, 1], { B1: 'C5+1', C1: 'D5+1' }],
+      [[2, 2, 'x'], { C1: 'D5+1' }],
+      [[1, 0, 'x'], { C1: 'B5+1', D1: 'C5+1', E1: 'D5+1' }],
+      [[2, 0, 'x', 'y'], { D1: 'B5+1', E1: 'C5+1', F1: 'D5+1' }],
+      // the first cell stays
+      [[3, 1], { B1: 'B5+1', C1: 'D5+1' }],
+      [[3, 0, 'x'], { B1: 'B5+1', D1: 'C5+1', E1: 'D5+1' }],
+    ]
+    SPLICES.forEach(([args, expected]) => {
+      it(`keep their text in a row after splice(${args})`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula('B1:D2', 'B5+1')
+        ws.getRow(1).splice(...args)
+        expect(await allFormulasOf(ws)).to.deep.equal({
+          ...expected,
+          ...{ B2: 'B6+1', C2: 'C6+1', D2: 'D6+1' },
+        })
+      })
+
+      it(`keep their text in the last row after splice(${args})`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula('B1:D2', 'B4+1')
+        ws.getRow(2).splice(...args)
+        const entries = Object.entries(expected).map(([address, text]) => [
+          address.replace('1', '2'),
+          text,
+        ])
+        expect(await allFormulasOf(ws)).to.deep.equal({
+          ...{ B1: 'B4+1', C1: 'C4+1', D1: 'D4+1' },
+          ...Object.fromEntries(entries),
+        })
+      })
+    })
+
+    const WAYS = {
+      values: (row, change) => {
+        const { values } = row
+        change(values)
+        row.values = values
+      },
+      model: (row, change) => {
+        const { values } = row
+        change(values)
+        const cells = values.map((value, col) => ({
+          address: `${'-ABCD'[col]}${row.number}`,
+          type: Enums.ValueType.Formula,
+          ...value,
+        }))
+        row.model = { number: row.number, cells: cells.filter(Boolean) }
+      },
+    }
+    Object.entries(WAYS).forEach(([way, set]) => {
+      it(`take cells that come with the ${way} of a row`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula('A1:B1', 'X1+1')
+        set(ws.getRow(1), (values) => {
+          values[3] = { sharedFormula: 'A1' }
+        })
+        const formulas = { A1: 'X1+1', B1: 'Y1+1', C1: 'Z1+1' }
+        expect(await allFormulasOf(ws)).to.deep.equal(formulas)
+        ws.getCell('A1').value = 5
+        delete formulas.A1
+        expect(await allFormulasOf(ws)).to.deep.equal(formulas)
+      })
+
+      it(`are those of the ${way} in a new row`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula('A1:B3', 'F1')
+        ws.fillFormula('B1:B3', 'SUM(H1:H9)')
+        set(ws.getRow(1), (values) => {
+          values[1] = { formula: 'Z9', ref: 'A1:A2', shareType: 'shared' }
+          values[2] = { sharedFormula: 'A1' }
+        })
+        expect(await allFormulasOf(ws)).to.deep.equal({
+          ...{ A1: 'Z9', B1: 'AA9', A2: 'Z10', B2: 'SUM(H2:H10)' },
+          ...{ A3: 'F3', B3: 'SUM(H3:H11)' },
+        })
+      })
+    })
+
+    it('can be set before their first cell', async () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.getCell('A2').value = { sharedFormula: 'A1' }
+      ws.getCell('A1').value = { formula: 'B1' }
+      expect(await allFormulasOf(ws)).to.deep.equal({ A1: 'B1', A2: 'B2' })
+      ws.getCell('A1').value = 5
+      expect(await allFormulasOf(ws)).to.deep.equal({ A2: 'B2' })
+    })
+
+    it('keep their text when the first one gets the value of another', async () => {
+      const ws = fill()
+      ws.getCell('B1').value = ws.getCell('B3').value
+      expect(await formulasOf(ws)).to.deep.equal(['A1*2', ...REST])
+    })
+
+    it('keep their text in a clone of the sheet', async () => {
+      const ws = fill()
+      const [clone] = cloneDeep(ws.workbook).worksheets
+      clone.getCell('B1').value = 5
+      expect(await formulasOf(clone)).to.deep.equal([undefined, ...REST])
+      expect(await formulasOf(ws)).to.deep.equal(['A1*2', ...REST])
+    })
+
+    it('stay below a merge in a file that covers the first one', async () => {
+      const wb = fill().workbook
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace(
+          '</sheetData>',
+          '</sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>',
+        ),
+      )
+      const [ws] = wb2.worksheets
+      expect(await formulasOf(ws)).to.deep.equal([undefined, ...REST])
+    })
+
+    it('take the last one of cells with the same address', async () => {
+      const wb = fill().workbook
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace(/<c r="B1">.*?<\/c>/, '$&<c r="B1"><f>A1*7</f></c>'),
+      )
+      const [ws] = wb2.worksheets
+      const formulas = ['A1*7', 'A2*7', 'A3*7', 'A4*7']
+      expect(await formulasOf(ws)).to.deep.equal(formulas)
+    })
+
+    it('load with a range that is too large', async () => {
+      const wb = await loadEdited(fill().workbook, (xml) =>
+        xml.replace('ref="B1:B4"', 'ref="B1:XFE4"'),
+      )
+      const [ws] = wb.worksheets
+      expect(await formulasOf(ws)).to.deep.equal(['A1*2', ...REST])
+      ws.getCell('B1').value = 7
+      expect(await formulasOf(ws)).to.deep.equal([undefined, ...REST])
+    })
+
+    it('are not slow to follow a new first cell', () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.fillFormula('A1:A40000', 'B1*2')
+      const cell = ws.getCell('A1')
+      for (let result = 0; result < 1000; result++) {
+        cell.value = { ...cell.value, result }
+      }
+      expect(ws.getCell('A40000').formula).to.equal('B40000*2')
+    })
+
+    it('are not slow to load below merged cells', async function () {
+      this.timeout(5000)
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      const n = 15000
+      for (let row = 1; row <= n; row++) {
+        const ref = `B${row}:B${n}`
+        ws.getCell(row, 2).value = { formula: 'A1', shareType: 'shared', ref }
+      }
+      const merges = Array.from(
+        { length: n },
+        (none, i) => `<mergeCell ref="A${i + 1}:B${i + 1}"/>`,
+      )
+      const wb2 = await loadEdited(wb, (xml) =>
+        xml.replace(
+          '</sheetData>',
+          `</sheetData><mergeCells>${merges.join('')}</mergeCells>`,
+        ),
+      )
+      expect(wb2.worksheets[0].getCell('B2').master.address).to.equal('A2')
+    })
+
+    const SHEET_SPLICES = {
+      'a row above them': [(ws) => ws.insertRow(1, ['x']), [, 'A1*2', ...REST]],
+      'a row with the same formula': [
+        (ws, rest) => ws.insertRow(1, [0, { formula: `A1*2${rest}` }]),
+        ['A1*2', 'A1*2', 'A3*2', 'A4*2', 'A5*2'],
+      ],
+      'a row with another formula': [
+        (ws) => ws.insertRow(1, [0, { formula: 'A1*3' }]),
+        ['A1*3', 'A1*2', ...REST],
+      ],
+      'a row between them': [
+        (ws) => ws.insertRow(3, ['x']),
+        ['A1*2', 'A2*2', , 'A4*2', 'A5*2'],
+      ],
+      'two rows for the first one': [
+        (ws) => ws.spliceRows(1, 1, ['x'], ['y']),
+        [, , ...REST],
+      ],
+      'no row for the first one': [(ws) => ws.spliceRows(1, 1), REST],
+      'no rows for the first two': [(ws) => ws.spliceRows(1, 2), REST.slice(1)],
+      'a column before them': [
+        (ws) => ws.spliceColumns(2, 0, ['x']),
+        ['A1*2', ...REST],
+        3,
+      ],
+      'no column before them': [
+        (ws) => ws.spliceColumns(1, 1),
+        ['A1*2', ...REST],
+        1,
+      ],
+    }
+    Object.entries(SHEET_SPLICES).forEach(
+      ([title, [change, expected, col]]) => {
+        // (of a long one, not each cell gets its own text)
+        ;['', `+${'0+'.repeat(100)}0`].forEach((rest) => {
+          const kind = rest ? 'long' : 'short'
+          it(`stay in a splice with ${title}, ${kind} text`, async () => {
+            const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+            ws.addRows([[1], [2], [3], [4]])
+            ws.fillFormula('B1:B4', `A1*2${rest}`)
+            change(ws, rest)
+            const formulas = await formulasOf(ws, col)
+            const texts = formulas.map((text) => text?.replace(rest, ''))
+            expect(texts).to.deep.equal([...expected])
+          })
+        })
+      },
+    )
+
+    // (a small file can have a long one for very many cells)
+    const LONG_ONES = {
+      'the first one gets a value': [
+        (ws) => {
+          ws.getCell('B1').value = 7
+        },
+        1,
+      ],
+      'the first one is in a merge of the file': [
+        async (ws) => {
+          const merge = '<mergeCells><mergeCell ref="A1:B1"/></mergeCells>'
+          const wb = await loadEdited(ws.workbook, (xml) =>
+            xml.replace('</sheetData>', `$&${merge}`),
+          )
+          return wb.worksheets[0]
+        },
+        1,
+      ],
+      'the first one is removed': [(ws) => ws.getRow(1).splice(2, 1), 1],
+      'they move': [(ws) => ws.getRow(1).splice(1, 0, 'x'), 0],
+      'their row is copied': [
+        (ws) => {
+          ws.getRow(2).model = { ...ws.getRow(1).model, number: 2 }
+        },
+        0,
+      ],
+    }
+    Object.entries(LONG_ONES).forEach(([title, [change, nGone]]) => {
+      it(`have few copies of a long text when ${title}`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula('B1:OK1', `${'A1+'.repeat(300)}1`)
+        const expected = Object.values(await allFormulasOf(ws)).slice(nGone)
+        const result = await change(ws)
+        const ws2 = result?.workbook ? result : ws
+        const formulas = Object.values(await allFormulasOf(ws2))
+        expect([...new Set(formulas)]).to.deep.equal(expected)
+        const xml = (await partsOf(ws2.workbook))('xl/worksheets/sheet1.xml')
+        expect(xml.match(/<\/f>/g).length).to.be.below(5)
+      })
+    })
+
+    // (a long one is not kept in the same way)
+    const LENGTHS = { short: '', long: '+0'.repeat(60) }
+    Object.entries(LENGTHS).forEach(([length, rest]) => {
+      const fillWith = () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.addRows([[1], [2], [3], [4], [5]])
+        ws.fillFormula('B1:C5', `A1*2${rest}`)
+        return ws
+      }
+      const textsOf = async (ws, col) => {
+        const formulas = await formulasOf(ws, col)
+        return formulas.map((text) => text?.replace(rest, ''))
+      }
+      const REVERSE = ['A5*2', 'A4*2', 'A3*2', 'A2*2', 'A1*2']
+      const numbers = [5, 4, 3, 2, 1]
+
+      const SORTS = {
+        'models of rows': (ws) => {
+          const models = numbers.map((n) => ws.getRow(n).model)
+          models.forEach((model, i) => {
+            ws.getRow(i + 1).model = { ...model, number: i + 1 }
+          })
+        },
+        'models of cells': (ws) => {
+          const models = numbers.map((n) => ws.getCell(n, 2).model)
+          models.forEach((model, i) => {
+            ws.getCell(i + 1, 2).model = model
+          })
+        },
+      }
+      Object.entries(SORTS).forEach(([what, sort]) => {
+        it(`can be sorted by ${what} if they are ${length}`, async () => {
+          const ws = fillWith()
+          sort(ws)
+          expect(await textsOf(ws)).to.deep.equal(REVERSE)
+        })
+      })
+
+      it(`keep their text in the model of a cell if they are ${length}`, () => {
+        const ws = fillWith()
+        const { model } = ws.getCell('B3')
+        ws.insertRow(1, ['new'])
+        ws.getCell('B1').model = model
+        expect(ws.getCell('B1').formula).to.equal(`A3*2${rest}`)
+      })
+
+      it(`can be cleared and filled again if they are ${length}`, async () => {
+        const ws = fillWith()
+        const rows = [5, 2, 4].map((n) => ws.getRow(n).values)
+        ws.spliceRows(1, 5)
+        ws.addRows(rows)
+        const copy = ws.workbook.addWorksheet('copy')
+        copy.addRows(rows)
+        // the values are for the place that they come to
+        const expected = ['A1*2', 'A2*2', 'A3*2']
+        expect(await textsOf(ws)).to.deep.equal(expected)
+        expect(await textsOf(copy)).to.deep.equal(expected)
+        expect((await textsOf(copy, 3))[2]).to.equal('B3*2')
+      })
+
+      it(`change alone once they have moved if they are ${length}`, async () => {
+        const ws = fillWith()
+        ws.spliceRows(1, 1)
+        ws.getCell('B1').value = { formula: `C1${rest}` }
+        const expected = ['C1', 'A3*2', 'A4*2', 'A5*2']
+        expect(await textsOf(ws)).to.deep.equal(expected)
+      })
+
+      it(`stay lost for the cells that share them if they are ${length}`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        const formula = `A1${rest}`
+        ws.getCell('B1').value = { formula, shareType: 'shared', ref: 'A1:C3' }
+        const share = (cells, sharedFormula) =>
+          cells.forEach((address) => {
+            ws.getCell(address).value = { sharedFormula }
+          })
+        share(['C1', 'A2'], 'B1')
+        ws.getCell('B1').value = 5
+        share(['B2', 'B3'], 'A2')
+        const [C1, lost] = ['B1', '#REF!'].map((text) => `${text}${rest}`)
+        await ws.workbook.xlsx.writeBuffer()
+        expect(await allFormulasOf(ws)).to.deep.equal({
+          ...{ C1, A2: lost, B2: lost, B3: lost },
+        })
+        const xml = sheetOf(await ws.workbook.xlsx.writeBuffer())
+        expect(xml.match(/<\/f>/g)).to.have.lengthOf(2)
+      })
+
+      it(`come back as they were read, also after a save, if they are ${length}`, async () => {
+        const ws = fillWith()
+        const { model } = ws.getCell('B2')
+        ws.getCell('B1').value = { formula: `A1*3${rest}` }
+        await ws.workbook.xlsx.writeBuffer()
+        ws.getCell('B2').value = { formula: `A1*4${rest}` }
+        ws.getCell('B2').model = model
+        expect((await textsOf(ws)).slice(0, 3)).to.deep.equal([
+          ...['A1*3', 'A2*2', 'A3*3'],
+        ])
+      })
+
+      it(`don't lose references of others if they are ${length}`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.getCell('D11').value = { formula: `D1*5${rest}` }
+        ;['D7', 'D12', 'D13', 'D14'].forEach((address) => {
+          ws.getCell(address).value = { sharedFormula: 'D11' }
+        })
+        ws.insertRow(7, ['new'])
+        const texts = (await textsOf(ws, 4)).slice(7)
+        expect(texts[0]).to.equal('#REF!*5')
+        const rest4 = ['D1*5', 'D2*5', 'D3*5', 'D4*5']
+        expect(texts.slice(-4)).to.deep.equal(rest4)
+      })
+    })
+
+    // (with 12 properties, each takes twice the memory)
+    it('have models that a save does not make larger', async () => {
+      const ws = (await saveAndLoad(fill().workbook)).worksheets[0]
+      await ws.workbook.xlsx.writeBuffer()
+      const { model } = ws.getCell('B2')._value
+      expect(Reflect.ownKeys(model).length).to.be.below(12)
+    })
+
+    // What moves to or from a merged cell is the value of the first one
+    const IN_MERGES = {
+      'a new cell in a merge': [
+        'A1:C1',
+        'A1:A2',
+        (ws) => ws.getRow(2).splice(1, 0, 'x'),
+      ],
+      'a new cell in merged columns': [
+        'A1:D1',
+        'A:A',
+        (ws) => ws.getRow(2).splice(1, 0, 'x'),
+      ],
+      'a cell of merged columns less': [
+        'B1:B3',
+        'A:A',
+        (ws) => ws.getRow(2).splice(1, 1),
+      ],
+      'no first column': ['A1:C3', 'A1:B1', (ws) => ws.spliceColumns(1, 1)],
+      'no second column': ['A1:C3', 'A1:B2', (ws) => ws.spliceColumns(2, 1)],
+      'no column beside merged rows': [
+        'B1:B3',
+        'A1:A2',
+        (ws) => ws.spliceColumns(1, 1),
+      ],
+      'a new column': ['C3:F6', 'D4:F6', (ws) => ws.spliceColumns(3, 0, ['x'])],
+      'one row for two': ['A1:C3', 'A2:B3', (ws) => ws.spliceRows(1, 2, ['x'])],
+    }
+    Object.entries(IN_MERGES).forEach(([title, [range, merge, splice]]) => {
+      it(`stay valid beside merged cells with ${title}`, async () => {
+        const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+        ws.fillFormula(range, 'K20*2')
+        ws.mergeCells(merge)
+        splice(ws)
+        expect(await allFormulasOf(ws)).to.not.be.empty()
+      })
+    })
+
+    const BESIDE_MERGES = {
+      'a new row above them': [
+        ['A1:A6', 'B1*2', 'A4:A5'],
+        (ws) => ws.insertRow(2, []),
+        { A1: 'B1*2', A3: 'B3*2', A4: 'B4*2', A5: 'B5*2', A7: 'B7*2' },
+      ],
+      'a new row in those of the first one': [
+        ['A1:A6', 'B1*2', 'A1:A2', 'A4:A5'],
+        (ws) => ws.insertRow(2, []),
+        { A1: 'B1*2', A4: 'B4*2', A5: 'B5*2', A7: 'B7*2' },
+      ],
+      'a new row after other values in a column': [
+        ['B1:B6', 'C1*2', 'B4:B5'],
+        (ws) => {
+          ws.spliceColumns(1, 1, ['x'])
+          ws.insertRow(2, [])
+        },
+        { B1: 'C1*2', B3: 'C3*2', B4: 'C4*2', B5: 'C5*2', B7: 'C7*2' },
+      ],
+      'a new column': [
+        ['B1:E1', 'B2*2', 'F1:G1'],
+        (ws) => ws.spliceColumns(3, 0, []),
+        { B1: 'B2*2', D1: 'D2*2', E1: 'E2*2', F1: 'F2*2' },
+      ],
+    }
+    Object.entries(BESIDE_MERGES).forEach(
+      ([title, [args, splice, formulas]]) => {
+        it(`refer to their place beside merged cells with ${title}`, async () => {
+          const [range, formula, ...merges] = args
+          const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+          ws.fillFormula(range, formula)
+          merges.forEach((merge) => ws.mergeCells(merge))
+          splice(ws)
+          expect(await allFormulasOf(ws)).to.deep.equal(formulas)
+        })
+      },
+    )
+
+    it('share a long text with the ones below and beside only', async () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.fillFormula('B1:D4', `A1*2${'+0'.repeat(60)}`)
+      ws.getCell('B1').value = 5
+      const formulas = await allFormulasOf(ws)
+      expect(Object.keys(formulas)).to.have.length(11)
+      expect(formulas.B2).to.match(/^A2\*2/)
+      const xml = (await partsOf(ws.workbook))('xl/worksheets/sheet1.xml')
+      expect(xml.match(/\*2/g)).to.have.length(2)
+    })
+
+    it('keep their text if the first one changes after a splice', async () => {
+      const ws = fill()
+      ws.spliceRows(4, 1)
+      ws.getCell('B1').value = 7
+      expect(await formulasOf(ws)).to.deep.equal([undefined, 'A2*2', 'A3*2'])
+    })
+
+    it('leave a model that a program has kept as it was', async () => {
+      const ws = fill()
+      const wb = ws.workbook
+      const { model } = wb
+      ws.getCell('B1').value = { formula: 'A1*3' }
+      ws.getCell('B1').value = 0
+      wb.model = model
+      const formulas = await formulasOf(wb.worksheets[0])
+      expect(formulas).to.deep.equal(['A1*2', ...REST])
+    })
+
+    it('can get cells beyond their range', async () => {
+      const ws = fill()
+      ws.duplicateRow(4, 1)
+      ws.getCell('C4').value = { sharedFormula: 'B1' }
+      expect(await allFormulasOf(ws)).to.deep.equal({
+        ...{ B1: 'A1*2', B2: 'A2*2', B3: 'A3*2' },
+        ...{ B4: 'A4*2', B5: 'A5*2', C4: 'B4*2' },
+      })
+    })
+
+    it('stay in copies of a row over a merge', async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.fillFormula('B1:B2', 'A1*2')
+      ws.mergeCells('B3:C5')
+      ws.duplicateRow(2, 2, false)
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      expect(ws2.getCell('B4').formula).to.equal('A4*2')
+      expect(ws2.model.merges).to.deep.equal(['B3:C3'])
+    })
+
+    it('stay below a copy of a row with merged cells', async () => {
+      const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+      ws.mergeCells('A1:B1')
+      ws.getCell('A1').value = { formula: 'K1+3' }
+      ws.fillFormula('B2:B4', 'K2*2')
+      ws.duplicateRow(1, 1)
+      expect(await allFormulasOf(ws)).to.deep.equal({
+        ...{ A1: 'K1+3', A2: 'K1+3', B3: 'K3*2', B4: 'K4*2' },
+      })
+    })
+
+    it('can be the values of a new column', async () => {
+      const ws = fill()
+      const values = [1, 2, 3, 4].map((n) => ws.getCell(n, 2).value)
+      ws.spliceColumns(3, 0, values)
+      expect(await formulasOf(ws)).to.deep.equal(['A1*2', ...REST])
+      expect((await formulasOf(ws, 3))[0]).to.equal('A1*2')
+    })
+
+    it('give way to an array formula', async () => {
+      const ws = fill()
+      const formula = 'SUM(A1:A4*2)'
+      ws.getCell('B1').value = { formula, shareType: 'array' }
+      expect((await formulasOf(ws))[0]).to.equal(formula)
+      const xml = (await partsOf(ws.workbook))('xl/worksheets/sheet1.xml')
+      expect(xml).to.contain(`<c r="B1"><f t="array" ref="B1">${formula}</f>`)
+    })
+
+    it('follow a new formula of the first cell in its range', async () => {
+      const ws = fill()
+      ws.fillFormula('B1:B2', 'A1*3')
+      expect(await formulasOf(ws)).to.deep.equal([
+        ...['A1*3', 'A2*3', 'A3*2', 'A4*2'],
+      ])
+      ws.getCell('B1').value = { formula: 'A1*4' }
+      expect(await formulasOf(ws)).to.deep.equal([
+        ...['A1*4', 'A2*4', 'A3*2', 'A4*2'],
+      ])
+      ws.getCell('B1').value = 7
+      expect(await formulasOf(ws)).to.deep.equal([
+        ...[undefined, 'A2*4', 'A3*2', 'A4*2'],
+      ])
+    })
+
+    it('do not come from another one at the place of a copy', async () => {
+      const ws = fill()
+      ws.fillFormula('B6:B9', 'A1*5')
+      ws.getCell('B8').model = ws.getCell('B3').model
+      expect((await formulasOf(ws))[7]).to.equal('A3*2')
+    })
+  })
+
+  describe('an array formula', () => {
+    ;['', '+0'.repeat(60)].forEach((rest) => {
+      const kind = rest ? 'long' : 'short'
+      // (it is what a formula has without a type)
+      it(`is none with the type "normal", ${kind} text`, async () => {
+        const formula = `A1*2${rest}`
+        const fill = (ws) => {
+          ws.getCell('B1').value = { formula, shareType: 'normal' }
+        }
+        const wb = new ExcelJS.Workbook()
+        fill(wb.addWorksheet('sheet'))
+        const wb2 = await loadEdited(wb, (xml) =>
+          xml.replace('<f>', '<f t="normal">'),
+        )
+        expect(wb2.worksheets[0].getCell('B1').value.shareType).to.equal(
+          'normal',
+        )
+        const buffers = [
+          await stream(fill),
+          await wb.xlsx.writeBuffer(),
+          await wb2.xlsx.writeBuffer(),
+        ]
+        buffers.forEach((buffer) => {
+          expect(sheetOf(buffer)).to.contain(`<f>${formula}</f>`)
+        })
+      })
+    })
+
+    const MOVES = {
+      'a new row above': [(ws) => ws.insertRow(1, ['x']), 'C3:C4'],
+      'a row less above': [(ws) => ws.spliceRows(1, 1), 'C1:C2'],
+      'a new column before it': [
+        (ws) => ws.spliceColumns(1, 0, ['x']),
+        'D2:D3',
+      ],
+      'a new cell before it': [(ws) => ws.getRow(2).splice(1, 0, 'x'), 'D2:D3'],
+      'a copy of its value': [
+        (ws) => {
+          ws.getCell('E7').value = ws.getCell('C2').value
+          ws.getCell('C2').value = null
+        },
+        'E7:E8',
+      ],
+      'a copy of its model further up': [
+        (ws) => {
+          ws.spliceRows(1, 0, [], [])
+          ws.getCell('C1').model = ws.getCell('C4').model
+          ws.getCell('C4').value = null
+        },
+        'C1:C2',
+      ],
+      'its own range': [() => {}, 'C2:C3'],
+      'a range in small letters': [
+        (ws) => {
+          ws.getCell('C2').value = {
+            ...ws.getCell('C2').value,
+            ref: '$c$2:$c$3',
+          }
+        },
+        'C2:C3',
+      ],
+    }
+    Object.entries(MOVES).forEach(([title, [move, range]]) => {
+      it(`has the range that starts at its cell with ${title}`, async () => {
+        const wb = new ExcelJS.Workbook()
+        const ws = wb.addWorksheet('sheet')
+        ws.addRows([[1], [2]])
+        const formula = 'A1:A2*2'
+        ws.getCell('C2').value = { formula, shareType: 'array', ref: 'C2:C3' }
+        move(ws)
+        const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+        const [first] = range.split(':')
+        expect(xml.match(/<c r="\w+"><f .*?<\/f>/g)).to.deep.equal([
+          `<c r="${first}"><f t="array" ref="${range}">${formula}</f>`,
+        ])
+      })
+    })
+  })
+
+  it('copies an array formula with its row if it has only that', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.fillFormula('A1:A3', 'D1:D3*2', [2, 4, 6], 'array')
+    ws.fillFormula('B1:C1', 'D1:E1*2', [2, 4], 'array')
+    ws.getCell('A4').value = 'x'
+    ws.duplicateRow(1)
+    expect(ws.getCell('A2').value).to.equal(2)
+    const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+    expect(xml.match(/<c r="\w+"><f .*?<\/f>/g)).to.deep.equal([
+      '<c r="A1"><f t="array" ref="A1:A3">D1:D3*2</f>',
+      '<c r="B1"><f t="array" ref="B1:C1">D1:E1*2</f>',
+      '<c r="B2"><f t="array" ref="B2:C2">D1:E1*2</f>',
+    ])
+  })
+
+  describe('a link with a formula', () => {
+    const hyperlink = 'https://example.com'
+    const PLAIN = ['<f>B2</f>', '<f>B3</f>']
+    const SHARED = [
+      '<f t="shared" ref="A2:A3" si="0">B2</f>',
+      '<f t="shared" si="0"/>',
+    ]
+    const insertCell = (ws) => ws.getRow(3).splice(1, 0, 'x')
+    const MOVES = {
+      'a new row': [PLAIN, (ws) => ws.insertRow(1, ['x']), ['A3', 'A4']],
+      'a new column': [
+        PLAIN,
+        (ws) => ws.spliceColumns(1, 0, ['x']),
+        ['B2', 'B3'],
+      ],
+      'a new cell': [PLAIN, insertCell, ['A2', 'B3']],
+      'a new cell and a shared formula': [SHARED, insertCell, ['A2', 'B3']],
+      'another first cell': [
+        SHARED,
+        (ws) => ws.spliceRows(2, 1, [7]),
+        [undefined, 'A3'],
+      ],
+    }
+    const loadLinks = (formulas) => {
+      const wb = new ExcelJS.Workbook()
+      const link = { text: 'x', hyperlink }
+      wb.addWorksheet('sheet').addRows([[], [link], [link]])
+      return loadEdited(wb, (xml) =>
+        xml.replace(
+          /<c r="A([23])".*?<\/c>/g,
+          (cell, row) =>
+            `<c r="A${row}" t="str">${formulas[row - 2]}<v>x</v></c>`,
+        ),
+      )
+    }
+    Object.entries(MOVES).forEach(([title, [formulas, move, addresses]]) => {
+      it(`keeps the formula with ${title}`, async () => {
+        const wb = await loadLinks(formulas)
+        const [ws] = wb.worksheets
+        move(ws)
+        const expected = {}
+        addresses.forEach((address, i) => {
+          if (address) expected[address] = `B${i + 2}`
+        })
+        const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+        expect(formulasIn(xml)).to.deep.equal(expected)
+        Object.keys(expected).forEach((address) => {
+          expect(ws.getCell(address).hyperlink).to.equal(hyperlink)
+        })
+      })
+    })
+
+    it('has a copy with the same formula', async () => {
+      const array = '<f t="array" ref="A3:A4">B3:B4</f>'
+      const wb = await loadLinks([PLAIN[0], array])
+      const [ws] = wb.worksheets
+      ws.duplicateRow(2, 1, true)
+      ws.duplicateRow(4)
+      const xml = (await partsOf(wb))('xl/worksheets/sheet1.xml')
+      // (an array formula over two rows stays alone)
+      const formulas = { A2: 'B2', A3: 'B2', A4: 'B3:B4' }
+      expect(formulasIn(xml)).to.deep.equal(formulas)
+      expect(ws.getCell('A5').value).to.deep.equal({ text: 'x', hyperlink })
+    })
+  })
+
+  ;[1, 2].forEach((n) => {
+    it(`keeps the merges of a row that gets its own model, in row ${n}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('sheet')
+      ws.mergeCells('A1:B2')
+      ws.mergeCells('C1:D1')
+      ws.getCell('A1').value = 1
+      if (n > 1) ws.insertRow(1, [])
+      const { merges: listed } = ws.model
+      const row = ws.getRow(n)
+      row.model = { ...row.model }
+      const cell = ws.getCell(`D${n}`)
+      cell.model = { ...cell.model }
+      expect(ws.model.merges).to.have.members(listed)
+      expect(cell.master.address).to.equal(`C${n}`)
+      expect(ws.getCell(`B${n}`).master.address).to.equal(`A${n}`)
+      const [ws2] = (await saveAndLoad(wb)).worksheets
+      const merges = [`A${n}:B${n + 1}`, `C${n}:D${n}`]
+      expect(ws2.model.merges).to.have.members(merges)
+    })
+  })
+
+  it('takes models of cells and rows at another place', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.addRow([1, { formula: 'A1*2', result: 2 }])
+    ws.getCell('A3').model = ws.getCell('B1').model
+    ws.getRow(5).model = { ...ws.getRow(1).model, number: 5 }
+    expect(ws.getCell('B5').address).to.equal('B5')
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    const result = { formula: 'A1*2', result: 2 }
+    expect(ws2.getSheetValues()).to.deep.equal([
+      ,
+      [, 1, result],
+      ,
+      [, result],
+      ,
+      [, 1, result],
+    ])
+  })
+
+  it('saves outlines of a sheet without properties', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.addRow([1])
+    ws.properties = undefined
+    ws.getRow(1).outlineLevel = 1
+    ws.getColumn(1).outlineLevel = 2
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    expect(ws2.getRow(1).outlineLevel).to.equal(1)
+    expect(ws2.getColumn(1).outlineLevel).to.equal(2)
+  })
+
+  it('keeps a new column width in a clone or after a delete', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.columns = [{ header: 'a' }, { header: 'b' }, { header: 'c' }]
+    delete ws.getColumn(2).width
+    ws.getColumn(2).width = 33
+    const clone = cloneDeep(ws.getColumn(3))
+    clone.width = 44
+    ws.columns[2] = clone
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    const widths = [1, 2, 3].map((n) => ws2.getColumn(n).width)
+    expect(widths).to.deep.equal([undefined, 33, 44])
+  })
+
+  it('reads the styles next to an unknown element with borders', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    ws.getCell('A1').value = new Date(Date.UTC(2020, 1, 1))
+    ws.getCell('A2').font = { bold: true }
+    const wb2 = await loadEdited(wb, (xml) =>
+      xml.replace(
+        '</borders>',
+        '<x:border xmlns:x="urn:x"><left/><right/></x:border></borders>',
+      ),
+    )
+    const [ws2] = wb2.worksheets
+    expect(ws2.getCell('A1').value).to.deep.equal(ws.getCell('A1').value)
+    expect(ws2.getCell('A2').font).to.deep.equal({ bold: true })
+  })
+
+  it('leaves out a sheet that a program has set to undefined', async () => {
+    const wb = new ExcelJS.Workbook()
+    ;['a', 'b', 'c'].forEach((name) => wb.addWorksheet(name))
+    wb._worksheets[2] = undefined
+    wb.getWorksheet('c').name = 'd'
+    wb.addWorksheet('e')
+    const { worksheets } = await saveAndLoad(wb)
+    expect(worksheets.map(({ name }) => name)).to.deep.equal(['a', 'd', 'e'])
+  })
+
+  it('writes whole numbers where the format has no others', async () => {
+    const wb = new ExcelJS.Workbook()
+    const x = 72.5
+    wb.views = [{ x, y: x, width: x, height: x, firstSheet: 0, activeTab: 0 }]
+    const ws = wb.addWorksheet('sheet', {
+      pageSetup: {
+        ...{ scale: x, fitToWidth: 1.5, fitToHeight: 1.5, copies: NaN },
+        ...{ paperSize: x, horizontalDpi: x, verticalDpi: NaN },
+      },
+      views: [{ zoomScale: x, zoomScaleNormal: x }],
+      properties: { outlineLevelCol: 1.5, outlineLevelRow: 1.5 },
+    })
+    ws.pageSetup.firstPageNumber = 2.5
+    ws.getColumn(1).outlineLevel = 1.5
+    ws.getRow(1).outlineLevel = 1.5
+    const partOf = await partsOf(wb)
+    const xml = partOf('xl/workbook.xml') + partOf('xl/worksheets/sheet1.xml')
+    const numbers = [
+      ...['xWindow', 'yWindow', 'windowWidth', 'windowHeight'],
+      ...['scale', 'zoomScale', 'zoomScaleNormal'],
+      ...['paperSize', 'horizontalDpi'],
+    ]
+    numbers.forEach((name) => expect(xml).to.contain(` ${name}="72"`))
+    expect(xml).to.not.match(/NaN|(72|1|2)\.5"/)
+    expect(xml.match(/ outlineLevel="1"/g)).to.have.length(2)
+  })
+
+  // (a program does it to keep a framework from watching them)
+  it('edits a frozen worksheet with a sealed cell', async () => {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('sheet')
+    const [id] = ['a', 'b'].map((text) =>
+      wb.addImage({ buffer: Buffer.from(text), extension: 'png' }),
+    )
+    ws.addRows([
+      [1, 2],
+      [3, 4],
+    ])
+    ws.addBackgroundImage(id + 1)
+    Object.freeze(ws)
+    Object.seal(ws.getCell('B2')).model = ws.getCell('A1').model
+    ws.addBackgroundImage(id)
+    ws.mergeCells('C1:D1')
+    ws.insertRow(1, ['new'])
+    ws.duplicateRow(1)
+    ws.spliceColumns(1, 0, ['a', 'b', 'c'])
+    ws.getRow(1).splice(1, 1)
+    ws.getRow(3).model = { ...ws.getRow(3).model }
+    const [ws2] = (await saveAndLoad(wb)).worksheets
+    ;[ws, ws2].forEach((sheet) => {
+      expect(sheet.getSheetValues()).to.deep.equal([
+        ...[, [, 'new'], [, 'b', 'new'], [, 'c', 3, 1]],
+      ])
+      expect(sheet.getBackgroundImageId()).to.equal(id)
+    })
+  })
+
+  it('copies the state of a sheet with its model', () => {
+    const wb = new ExcelJS.Workbook()
+    const { model } = wb.addWorksheet('sheet', { state: 'veryHidden' })
+    const ws = wb.addWorksheet('copy', { state: 'hidden' })
+    ws.model = { ...model, name: 'copy' }
+    expect(ws.state).to.equal('veryHidden')
+    ws.model = { ...model, name: 'copy', state: undefined }
+    expect(ws.state).to.equal('veryHidden')
+  })
+
+  it('protects a sheet with frozen options', async () => {
+    const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+    const sheets = [new ExcelJS.Workbook(), writer].map((wb) =>
+      wb.addWorksheet('sheet'),
+    )
+    const options = Object.freeze({ hashValue: 'hash', spinCount: 10.4 })
+    for (const password of ['password', undefined]) {
+      sheets.forEach((ws) => ws.protect(password, options))
+      const counts = sheets.map((ws) => ws.sheetProtection.spinCount)
+      expect(counts).to.deep.equal([10, 10])
+    }
+  })
+
+  // (sheets of a file can share one with thousands of columns)
+  it('makes no copies of the tables in a file', () => {
+    const ws = new ExcelJS.Workbook().addWorksheet('sheet')
+    const table = { name: 'table', ref: 'A1', columns: [{ name: 'a' }] }
+    ws.model = { ...ws.model, isLoaded: true, tables: [table] }
+    expect(ws.getTable('table').model).to.equal(table)
+    ws.model = { ...ws.model, tables: [table] }
+    expect(ws.getTable('table').model).to.not.equal(table)
   })
 })

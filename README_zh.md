@@ -263,7 +263,7 @@ const sheet = workbook.addWorksheet('My Sheet')
 ```javascript
 // 创建带有红色标签颜色的工作表
 const sheet = workbook.addWorksheet('My Sheet', {
-  properties: { tabColor: { argb: 'FFC0000' } },
+  properties: { tabColor: { argb: 'FFC00000' } },
 })
 
 // 创建一个隐藏了网格线的工作表
@@ -364,18 +364,19 @@ worksheet.properties.defaultRowHeight = 15
 | outlineLevelRow  | 0           | 工作表行大纲级别 |
 | defaultRowHeight | 15          | 默认行高         |
 | defaultColWidth  | (optional)  | 默认列宽         |
+| baseColWidth     | (optional)  | 以字符数计的列宽 |
 | dyDescent        | 55          | TBD              |
 
 ### 工作表尺寸[⬆](#目录)<!-- Link generated with jump2header -->
 
 一些新的尺寸属性已添加到工作表中...
 
-| 属性名            | 描述                                                              |
-| ----------------- | ----------------------------------------------------------------- |
-| rowCount          | 文档的总行数。 等于具有值的最后一行的行号。                       |
-| actualRowCount    | 具有值的行数的计数。 如果中间文档行为空，则该行将不包括在计数中。 |
-| columnCount       | 文档的总列数。 等于所有行的最大单元数。                           |
-| actualColumnCount | 具有值的列数的计数。                                              |
+| 属性名            | 描述                                                                   |
+| ----------------- | ---------------------------------------------------------------------- |
+| rowCount          | 最后一行的行号。 该行也可以是仅被读取过（例如通过 `getRow()`）的空行。 |
+| actualRowCount    | 具有值的行数的计数。 如果中间文档行为空，则该行将不包括在计数中。      |
+| columnCount       | 文档的总列数。 等于所有行的最大单元数。                                |
+| actualColumnCount | 具有值的列数的计数。                                                   |
 
 ## 页面设置[⬆](#目录)<!-- Link generated with jump2header -->
 
@@ -481,10 +482,10 @@ var worksheetWriter = workbookWriter.addWorksheet('sheet', {
 worksheet.headerFooter.oddFooter = '第 &P 页，共 &N 页'
 
 // 将页脚（默认居中）设置为粗体，结果是：“第2页，共16页”
-worksheet.headerFooter.oddFooter = 'Page &P of &N'
+worksheet.headerFooter.oddFooter = '&BPage &P of &N'
 
-// 将左页脚设置为 18px 并以斜体显示。 结果：“第2页，共16页”
-worksheet.headerFooter.oddFooter = '&LPage &P of &N'
+// 将左页脚设置为 18pt 并以斜体显示。 结果：“第2页，共16页”
+worksheet.headerFooter.oddFooter = '&L&18&IPage &P of &N'
 
 // 将中间标题设置为灰色Aril，结果为：“ 52 exceljs”
 worksheet.headerFooter.oddHeader = '&C&KCCCCCC&"Aril"52 exceljs'
@@ -579,12 +580,12 @@ worksheet.views = [
 
 拆分视图支持以下额外属性：
 
-| 属性名      | 默认值      | 描述                                                                                 |
-| ----------- | ----------- | ------------------------------------------------------------------------------------ |
-| xSplit      | 0           | 从左侧多少个点起，以放置拆分器。要垂直拆分，请将其设置为 `0` 或 `undefined`          |
-| ySplit      | 0           | 从顶部多少个点起，放置拆分器。要水平拆分，请将其设置为 `0` 或 `undefined`            |
-| topLeftCell | `undefined` | 哪个单元格将在右下窗格中的左上角。                                                   |
-| activePane  | `undefined` | 哪个窗格将处于活动状态-`topLeft`，`topRight`，`bottomLeft` 和 `bottomRight` 中的一个 |
+| 属性名      | 默认值      | 描述                                                                                  |
+| ----------- | ----------- | ------------------------------------------------------------------------------------- |
+| xSplit      | 0           | 拆分器与左侧的距离，以二十分之一点为单位。要垂直拆分，请将其设置为 `0` 或 `undefined` |
+| ySplit      | 0           | 拆分器与顶部的距离，以二十分之一点为单位。要水平拆分，请将其设置为 `0` 或 `undefined` |
+| topLeftCell | `undefined` | 哪个单元格将在右下窗格中的左上角。                                                    |
+| activePane  | `undefined` | 哪个窗格将处于活动状态-`topLeft`，`topRight`，`bottomLeft` 和 `bottomRight` 中的一个  |
 
 ```javascript
 worksheet.views = [
@@ -696,8 +697,8 @@ worksheet.getColumn(7).values = [, , 2, 3, , 5, , 7, , , , 11]
 // 剪切一列或多列（右边的列向左移动）
 // 如果定义了列属性，则会相应地对其进行切割或移动
 // 已知问题：如果拼接导致任何合并的单元格移动，结果可能是不可预测的
-// 数据验证、图像、分页符、表格、条件格式、共享公式、自动筛选、打印区域和打印标题不会移动，
-// 公式仍引用原来的地址
+// 数据验证、图像、分页符、表格、条件格式、自动筛选、打印区域和打印标题不会移动，
+// 公式仍引用原来的地址。只有与拼接位置之前的单元格共享公式的单元格，才会按新位置引用单元格
 worksheet.spliceColumns(3, 2)
 
 // 删除一列，再插入两列。
@@ -943,8 +944,8 @@ const insertedRowsOriginal = worksheet.insertRows(1, rows, 'o')
 ```javascript
 // Cut one or more rows (rows below are shifted up)
 // Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
-// 数据验证、图像、分页符、表格、条件格式、共享公式、自动筛选、打印区域和打印标题不会移动，
-// 公式仍引用原来的地址
+// 数据验证、图像、分页符、表格、条件格式、自动筛选、打印区域和打印标题不会移动，
+// 公式仍引用原来的地址。只有与拼接位置之前的单元格共享公式的单元格，才会按新位置引用单元格
 worksheet.spliceRows(4, 3)
 
 // remove one row and insert two more.
@@ -1325,13 +1326,13 @@ ws.addTable({
 
 下表定义了每个表格列中支持的属性。
 
-| 列属性            | 描述                           | 是否需要 | 默认值    |
-| ----------------- | ------------------------------ | -------- | --------- |
-| name              | 列名，也用在标题中             | Y        |           |
-| filterButton      | 切换标题中的过滤器控件         | N        | false     |
-| totalsRowLabel    | 用于描述统计行的标签（第一列） | N        | `'Total'` |
-| totalsRowFunction | 统计函数名称                   | N        | `'none'`  |
-| totalsRowFormula  | 自定义函数的可选公式           | N        |           |
+| 列属性            | 描述                         | 是否需要 | 默认值             |
+| ----------------- | ---------------------------- | -------- | ------------------ |
+| name              | 列名，也用在标题中           | Y        |                    |
+| filterButton      | 切换标题中的过滤器控件       | N        | false              |
+| totalsRowLabel    | 没有统计函数时统计行中的文本 | N        | 第一列为 `'Total'` |
+| totalsRowFunction | 统计函数名称                 | N        | `'none'`           |
+| totalsRowFormula  | 自定义函数的可选公式         | N        |                    |
 
 ### 统计函数[⬆](#目录)<!-- Link generated with jump2header -->
 
@@ -1408,10 +1409,10 @@ const table = ws.getTable('MyTable')
 table.removeRows(0, 2)
 
 // 在索引 5 处插入新行
-table.addRow([new Date('2019-08-05'), 5, 'Mid'], 5)
+table.addRow([new Date('2019-08-05'), 5], 5)
 
 // 在表格底部追加新行
-table.addRow([new Date('2019-08-10'), 10, 'End'])
+table.addRow([new Date('2019-08-10'), 10])
 
 // 将表更改提交到工作表中
 table.commit()
@@ -1935,12 +1936,14 @@ worksheet.addConditionalFormatting({
 
 ### 高于平均值[⬆](#目录)<!-- Link generated with jump2header -->
 
-| 属性         | 可选 | 默认值       | 描述                                          |
-| ------------ | ---- | ------------ | --------------------------------------------- |
-| type         |      |              | `'aboveAverage'`                              |
-| priority     | Y    | &lt;auto&gt; | 确定样式的优先顺序                            |
-| aboveAverage | Y    | `false`      | 如果为 true，则等级字段为百分比，而不是绝对值 |
-| style        |      |              | 如果比较返回 true，则应用样式结构             |
+| 属性         | 可选 | 默认值       | 描述                                                             |
+| ------------ | ---- | ------------ | ---------------------------------------------------------------- |
+| type         |      |              | `'aboveAverage'`                                                 |
+| priority     | Y    | &lt;auto&gt; | 确定样式的优先顺序                                               |
+| aboveAverage | Y    | `true`       | 如果为 false，则匹配低于平均值的单元格，而不是高于平均值的单元格 |
+| equalAverage | Y    | `false`      | 如果为 true，则也匹配等于平均值的单元格                          |
+| stdDev       | Y    |              | 单元格必须高于（或低于）平均值多少个标准差                       |
+| style        |      |              | 如果比较返回 true，则应用样式结构                                |
 
 ### 色阶[⬆](#目录)<!-- Link generated with jump2header -->
 
@@ -1977,11 +1980,11 @@ worksheet.addConditionalFormatting({
 | showValue                            |      | true                   | 指定条件格式范围内的单元格是否同时显示数据条和数值或数据条                 |
 | gradient                             |      | true                   | 指定数据条是否具有渐变填充                                                 |
 | border                               |      | false                  | 指定数据条是否有边框                                                       |
-| negativeBarColorSameAsPositive       |      | false                  | 指定数据条是否具有与正条颜色不同的负条颜色                                 |
-| negativeBarBorderColorSameAsPositive |      | true                   | 指定数据条的负边框颜色是否不同于正边框颜色                                 |
+| negativeBarColorSameAsPositive       |      | false                  | 指定负值数据条的颜色是否与正值数据条的颜色相同                             |
+| negativeBarBorderColorSameAsPositive |      | true                   | 指定负值数据条的边框颜色是否与正值数据条的边框颜色相同                     |
 | axisPosition                         |      | 'auto'                 | 指定数据条的轴位置                                                         |
 | direction                            |      | 'context'              | 指定数据条的方向                                                           |
-| cfvo                                 |      |                        | 2 到 5 个条件格式化值对象的数组，指定值范围内的航路点                      |
+| cfvo                                 |      |                        | 两个条件格式化值对象的数组，用于最短和最长的数据条                         |
 | color                                |      | `{ argb: 'FF638EC6' }` | 数据条的颜色                                                               |
 | borderColor                          |      |                        | 边框颜色（`border` 为 true 时）                                            |
 | negativeFillColor                    |      |                        | 负值数据条的颜色（除非 `negativeBarColorSameAsPositive` 为 true）          |
@@ -2148,11 +2151,11 @@ worksheet.addImage(imageId2, {
 
 单元格区域还可以具有属性 `"editAs"`，该属性将控制将图像锚定到单元格的方式。它可以具有以下值之一：
 
-| 值          | 描述                                             |
-| ----------- | ------------------------------------------------ |
-| `undefined` | 它指定使图像将根据单元格移动和调整其大小         |
-| `oneCell`   | 这是默认值。图像将与单元格一起移动，但大小不变动 |
-| `absolute`  | 图像将不会随着单元格移动或调整大小               |
+| 值         | 描述                                             |
+| ---------- | ------------------------------------------------ |
+| `twoCell`  | 它指定使图像将根据单元格移动和调整其大小         |
+| `oneCell`  | 这是默认值。图像将与单元格一起移动，但大小不变动 |
+| `absolute` | 图像将不会随着单元格移动或调整大小               |
 
 ```javascript
 ws.addImage(imageId, {
@@ -2502,7 +2505,7 @@ await workbook.commit()
 | options.entries       | 指定是否去触发事件(`'emit'`)或者不发出事件(`'ignore'`)，默认值是`'ignore'`                                                                                                               |
 | options.sharedStrings | 指定是否去缓存(`'cache'`)共享字符串，将其插入到相应的单元格值中，或者是否去触发(`'emit'`)或忽略(`'ignore'`)它们，在这两种情况下，单元格值都将是对共享字符串索引的引用。默认值是`'cache'` |
 | options.hyperlinks    | 指定是否去缓存超链接(`'cache'`)，在读取工作表时按单元格地址将其收集到 `worksheetReader.hyperlinks` 中，是否去触发(`'emit'`)或忽略(`'ignore'`)它们。默认值是`'ignore'`                    |
-| options.styles        | 指定是否去缓存样式(`'cache'`)，将其插入到相应的行或单元格值中，或是否忽略(`'忽略'`)它们。默认值是`'ignore'`                                                                              |
+| options.styles        | 指定是否去缓存样式(`'cache'`)，将其插入到相应的行或单元格值中，或是否忽略(`'ignore'`)它们。默认值是`'ignore'`                                                                            |
 | options.worksheets    | 指定是否去触发(`'emit'`)或忽略(`'ignore'`)工作表。默认值是`'emit'`                                                                                                                       |
 
 ```js

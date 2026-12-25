@@ -665,18 +665,14 @@ describe('Worksheet', () => {
       expect(ws.getCell('D4').value).to.equal('D4')
     })
 
-    it('is merged with a first cell that is created again', () => {
-      const moveFirstCell = () => {
-        merge(0, 'D2:E9')
-        ws.getRow(2).splice(1, 0, 'new')
-        expect(ws.findCell('D2')).to.be.undefined()
-      }
+    it('keeps its first cell when its row gets a new one', () => {
+      merge(0, 'D2:E9')
+      const cell = ws.getCell('E5')
+      ws.getRow(2).splice(1, 0, 'new')
+      cell.value = 'E5'
+      expect(ws.getCell('D2').value).to.equal('E5')
+      expect(ws.getCell('D9').value).to.equal('E5')
 
-      moveFirstCell()
-      expect(ws.getCell('D2').isMerged).to.be.true()
-
-      ws = wb.addWorksheet('other')
-      moveFirstCell()
       ws.unMergeCells('D2:E9')
       expect(ws.getCell('D2').isMerged).to.be.false()
       ws.mergeCells('D2:D3')

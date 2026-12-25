@@ -697,6 +697,16 @@ describe('Worksheet', () => {
           ws.name = ''
         }).to.throw("The name can't be empty.")
       })
+      it('when it has only characters that XML has not', () => {
+        const wb = new ExcelJS.Workbook()
+
+        expect(wb.addWorksheet('a\ufffe\uffffb\u0001').name).to.equal('ab')
+        ;['\ufffe', '\uffff\u0001'].forEach((name) => {
+          expect(() => wb.addWorksheet(name)).to.throw(
+            "The name can't be empty.",
+          )
+        })
+      })
       it("when isn't string should thrown an error", () => {
         const wb = new ExcelJS.Workbook()
 

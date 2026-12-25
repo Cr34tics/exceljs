@@ -317,7 +317,7 @@ describe('names that every object inherits', () => {
       model.rows[0].cells[1].master = name
       expect(() => {
         ws.model = model
-      }).to.not.throw()
+      }).to.throw('Invalid column letter')
     })
 
     it(`does not take ${name} for the master when streaming`, () => {
@@ -526,6 +526,23 @@ describe('names that every object inherits', () => {
 
       expect(Object.keys(reader.hyperlinks)).to.deep.equal([name])
       expect(reader.hyperlinks[name].target).to.equal('x')
+    })
+
+    it(`keeps a link with the id ${name}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      const link = { text: 'x', hyperlink: 'https://example.com' }
+      wb.addWorksheet('sheet').getCell('A1').value = link
+      const files = unzipSync(await wb.xlsx.writeBuffer())
+      const sheet = 'xl/worksheets/sheet1.xml'
+      const rels = 'xl/worksheets/_rels/sheet1.xml.rels'
+      ;[sheet, rels].forEach((path) => {
+        files[path] = strToU8(
+          strFromU8(files[path]).replace('"rId1"', `"${name}"`),
+        )
+      })
+      const wb2 = await load(Buffer.from(zipSync(files)))
+
+      expect(wb2.getWorksheet('sheet').getCell('A1').value).to.deep.equal(link)
     })
 
     it(`keeps a link of the cell ${name} when streaming`, async () => {

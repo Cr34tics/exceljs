@@ -219,4 +219,48 @@ describe('WorksheetXform', () => {
     expect(comments[0].note).to.deep.equal({ texts: [], editAs: 'absolute' })
     expect(comments[1].note).to.equal(notes[1])
   })
+
+  it('goes through the shapes of a VML drawing once for all sheets', () => {
+    const type =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const relationships = [
+      { Id: 'rId1', Type: `${type}/comments`, Target: 'c' },
+      { Id: 'rId2', Type: `${type}/vmlDrawing`, Target: 'v' },
+    ]
+    const shape = { cell: { row: 0, col: 1 }, editAs: 'absolute' }
+    let reads = 0
+    const drawing = {
+      get comments() {
+        reads++
+        return [{ ...shape, editAs: 'twoCells' }, shape, { cell: {} }]
+      },
+    }
+    ;[1, 2, 3].forEach(() => {
+      const comments = [{ ref: 'B1', note: { texts: [] } }]
+      new WorksheetXform().reconcile(
+        { conditionalFormattings: [], relationships },
+        { comments: { c: { comments } }, vmlDrawings: { v: drawing } },
+      )
+      expect(comments[0].note).to.deep.equal({ texts: [], editAs: 'absolute' })
+    })
+    expect(reads).to.equal(1)
+  })
+
+  it('is not slow with many notes and missing VML drawings', () => {
+    const type =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const list = Array.from({ length: 50000 }, (none, i) => i + 1)
+    const comments = list.map((i) => ({ ref: `A${i}`, note: { texts: [] } }))
+    const relationships = list.map((i) => ({
+      Id: `v${i}`,
+      Type: `${type}/vmlDrawing`,
+      Target: `v${i}`,
+    }))
+    const Type = `${type}/comments`
+    relationships.unshift({ Id: 'c', Type, Target: 'c' })
+    const model = { conditionalFormattings: [], relationships }
+    const options = { comments: { c: { comments } }, vmlDrawings: {} }
+    new WorksheetXform().reconcile(model, options)
+    expect(model.rows).to.have.length(50000)
+  })
 })

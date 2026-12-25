@@ -18,6 +18,7 @@ export declare enum DocumentType {
 export const enum PaperSize {
   Legal = 5,
   Executive = 7,
+  A3 = 8,
   A4 = 9,
   A5 = 11,
   B5 = 13,
@@ -78,20 +79,20 @@ export interface WorksheetViewNormal {
   /**
    * Presentation style
    */
-  style: 'pageBreakPreview' | 'pageLayout'
+  style: 'normal' | 'pageBreakPreview' | 'pageLayout'
 }
 
 export interface WorksheetViewFrozen {
   /**
    * Where a number of rows and columns to the top and left are frozen in place.
-   * Only the bottom left section will scroll
+   * Only the bottom right section will scroll
    */
   state: 'frozen'
 
   /**
    * Presentation style
    */
-  style?: 'pageBreakPreview'
+  style?: 'normal' | 'pageBreakPreview'
 
   /**
    * How many columns to freeze. To freeze rows only, set this to 0 or undefined
@@ -119,16 +120,16 @@ export interface WorksheetViewSplit {
   /**
    * Presentation style
    */
-  style?: 'pageBreakPreview' | 'pageLayout'
+  style?: 'normal' | 'pageBreakPreview' | 'pageLayout'
 
   /**
-   * How many points from the left to place the splitter.
+   * How far from the left to place the splitter, in twentieths of a point.
    * To split vertically, set this to 0 or undefined
    */
   xSplit?: number
 
   /**
-   * How many points from the top to place the splitter.
+   * How far from the top to place the splitter, in twentieths of a point.
    * To split horizontally, set this to 0 or undefined
    */
   ySplit?: number
@@ -310,6 +311,7 @@ export declare enum ReadingOrder {
 
 export interface Alignment {
   horizontal:
+    | 'general'
     | 'left'
     | 'center'
     | 'right'
@@ -403,7 +405,8 @@ export interface CellHyperlinkValue {
 export interface CellFormulaValue {
   formula: string
   result?: number | string | boolean | Date | CellErrorValue
-  shareType?: 'shared' | 'array'
+  /** `shared` or `array` */
+  shareType?: string
   /** The cells that share the formula, such as `A2:B3` */
   ref?: string
   date1904?: boolean
@@ -564,6 +567,9 @@ export interface Cell extends Style, Address {
 
   destroy(): void
   toCsvString(): string
+  /**
+   * @deprecated Cells don't have it, so a call throws
+   */
   release(): void
   addMergeRef(): void
   releaseMergeRef(): void
@@ -579,6 +585,11 @@ export interface RowModel {
   min: number
   max: number
   height: number
+  /**
+   * The height that the file gives if no one has set it there. While `height` is the same,
+   * the row still adapts to its values.
+   */
+  autoHeight?: number
   style: Partial<Style>
   hidden: boolean
   outlineLevel: number
@@ -588,7 +599,8 @@ export interface RowModel {
 export interface Row extends Style {
   readonly worksheet: Worksheet
   readonly hasValues: boolean
-  readonly dimensions: number
+  /** The numbers of the first and the last column with a value, or null if there is none */
+  readonly dimensions: { min: number; max: number } | null
   model: Partial<RowModel> | null
   /**
    * Set a specific row height
@@ -702,7 +714,9 @@ export interface Column {
   /**
    * The cell values in the column
    */
-  values: CellValue[]
+  get values(): any[]
+  /** `undefined` and `null` change nothing */
+  set values(value: CellValue[] | undefined | null)
 
   /**
    * Column letter key
@@ -832,7 +846,7 @@ export interface PageSetup {
    *
    * Default is `None`
    */
-  cellComments: 'atEnd' | 'asDisplayed' | 'None'
+  cellComments: 'atEnd' | 'asDisplayed' | 'None' | 'none'
 
   /**
    * Where to show errors
@@ -849,6 +863,7 @@ export interface PageSetup {
    * | Letter                        | `undefined` |
    * | Legal                         |  `5`        |
    * | Executive                     |  `7`        |
+   * | A3                            |  `8`        |
    * | A4                            |  `9`        |
    * | A5                            |  `11`       |
    * | B5 (JIS)                      |  `13`       |
@@ -931,27 +946,27 @@ export interface HeaderFooter {
   /**
    * Set header string for odd pages, could format the string and `null` by default
    */
-  oddHeader: string
+  oddHeader: string | null
   /**
    * Set footer string for odd pages, could format the string and `null` by default
    */
-  oddFooter: string
+  oddFooter: string | null
   /**
    * Set header string for even pages, could format the string and `null` by default
    */
-  evenHeader: string
+  evenHeader: string | null
   /**
    * Set footer string for even pages, could format the string and `null` by default
    */
-  evenFooter: string
+  evenFooter: string | null
   /**
    * Set header string for the first page, could format the string and `null` by default
    */
-  firstHeader: string
+  firstHeader: string | null
   /**
    * Set footer string for the first page, could format the string and `null` by default
    */
-  firstFooter: string
+  firstFooter: string | null
 }
 
 export type AutoFilter =
@@ -1190,7 +1205,7 @@ export interface Cvfo {
   gte?: boolean
 }
 export interface ConditionalFormattingBaseRule {
-  priority?: number
+  priority: number
   style?: Partial<Style>
   /**
    * Keeps the rules with a lower priority from being applied to a cell that this one matches
@@ -1210,14 +1225,28 @@ export interface CellIsRuleType extends ConditionalFormattingBaseRule {
 
 export interface Top10RuleType extends ConditionalFormattingBaseRule {
   type: 'top10'
-  rank: number
-  percent: boolean
-  bottom: boolean
+  /**
+   * How many of the top (or bottom) values match
+   * @default 10
+   */
+  rank?: number
+  /**
+   * If true, the rank is a percentage
+   */
+  percent?: boolean
+  /**
+   * If true, the lowest values match instead of the highest
+   */
+  bottom?: boolean
 }
 
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
   type: 'aboveAverage'
-  aboveAverage: boolean
+  /**
+   * If false, cells below the average match instead of those above it
+   * @default true
+   */
+  aboveAverage?: boolean
   /**
    * Also matches cells that are equal to the average
    */
@@ -1239,7 +1268,7 @@ export interface IconSetRuleType extends ConditionalFormattingBaseRule {
   showValue?: boolean
   reverse?: boolean
   custom?: boolean
-  iconSet?: IconSetTypes
+  iconSet?: Exclude<IconSetTypes, 'NoIcons'>
   /** The icons of a custom set, from the lowest value to the highest */
   icons?: { iconSet: IconSetTypes; iconId?: number }[]
   cfvo?: Cvfo[]
@@ -1301,6 +1330,14 @@ export type ConditionalFormattingRule =
   | OtherRuleType
   | TimePeriodRuleType
   | DataBarRuleType
+
+type WithOptionalPriority<Rule> = Rule extends unknown
+  ? Omit<Rule, 'priority'> & { priority?: number }
+  : never
+
+/** Without a `priority`, a rule gets the next free one */
+export type NewConditionalFormattingRule =
+  WithOptionalPriority<ConditionalFormattingRule>
 
 export type RowValues =
   | CellValue[]
@@ -1378,7 +1415,7 @@ export interface Worksheet {
 
   deleteColumnKey(key: string): void
 
-  eachColumnKey(callback: (col: Column, index: number) => void): void
+  eachColumnKey(callback: (col: Column, key: string) => void): void
 
   /**
    * Access an individual columns by key, letter and 1-based column number
@@ -1393,8 +1430,9 @@ export interface Worksheet {
    *
    * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
    *
-   * Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
-   * print areas and print titles don't move, and formulas keep referring to the same addresses
+   * Data validations, images, page breaks, tables, conditional formats, auto filters, print areas and
+   * print titles don't move, and formulas keep referring to the same addresses. Only a cell that
+   * shares the formula of a cell before the splice refers to the cells around its new place
    *
    * Also: If the worksheet has more rows than values in the colulmn inserts,
    * the rows will still be shifted as if the values existed
@@ -1410,7 +1448,8 @@ export interface Worksheet {
   columns: Array<Partial<Column>>
 
   /**
-   * The total row size of the document. Equal to the row number of the last row that has values.
+   * The number of the last row, which can also be an empty one that a program has only read, for
+   * example with `getRow()`. See `actualRowCount` for the number of rows with values
    */
   readonly rowCount: number
 
@@ -1440,8 +1479,9 @@ export interface Worksheet {
    *
    * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
    *
-   * Data validations, images, page breaks, tables, conditional formats, shared formulas, auto filters,
-   * print areas and print titles don't move, and formulas keep referring to the same addresses
+   * Data validations, images, page breaks, tables, conditional formats, auto filters, print areas and
+   * print titles don't move, and formulas keep referring to the same addresses. Only a cell that
+   * shares the formula of a cell before the splice refers to the cells around its new place
    */
   spliceRows(start: number, count: number, ...insert: any[][]): void
 
@@ -1505,7 +1545,7 @@ export interface Worksheet {
   /**
    * returns the cell at [r,c] or address given by r. If not found, return undefined
    */
-  findCell(r: number | string, c: number | string): Cell | undefined
+  findCell(r: number | string, c?: number | string): Cell | undefined
 
   /**
    * Get or create cell
@@ -1608,10 +1648,16 @@ export interface Worksheet {
           }),
   ): void
 
+  /**
+   * A picture either ends in a cell (`range.br`) or has a size (`range.ext`)
+   */
   getImages(): Array<{
     type: 'image'
     imageId: number
-    range: ImageRange
+    range: { editAs?: string; hyperlinks?: ImageHyperlinkValue } & (
+      | (ImageRange & { ext?: undefined })
+      | (Pick<ImageRange, 'tl'> & Pick<ImagePosition, 'ext'> & { br: undefined })
+    )
   }>
 
   commit(): void
@@ -1646,7 +1692,10 @@ export interface Worksheet {
   /**
    * add conditionalFormattingOptions
    */
-  addConditionalFormatting(cf: ConditionalFormattingOptions): void
+  addConditionalFormatting(cf: {
+    ref: string
+    rules: NewConditionalFormattingRule[]
+  }): void
 
   /**
    * delete conditionalFormattingOptions
@@ -1695,9 +1744,18 @@ export interface WorksheetProperties {
   defaultColWidth?: number
 
   /**
+   * Width in characters of the columns if there is no `defaultColWidth` (default: 8)
+   */
+  baseColWidth?: number
+
+  /**
    * default: 55
    */
   dyDescent: number
+  /**
+   * @deprecated This has no effect. Use `views[0].showGridLines`, or
+   * `pageSetup.showGridLines` for a print
+   */
   showGridLines: boolean
 }
 
@@ -1714,6 +1772,11 @@ export interface WorkbookProperties {
    * Set workbook dates to 1904 date system
    */
   date1904: boolean
+
+  /**
+   * Excel warns before it saves personal data in the workbook
+   */
+  filterPrivacy?: boolean
 }
 
 export interface ZipGeneratorOptions {
@@ -1796,7 +1859,10 @@ type HeaderTransformFunction = (headers: HeaderArray) => HeaderArray
 export interface FastCsvParserOptionsArgs {
   objectMode: boolean
   delimiter: string
-  quote: string | null
+  /**
+   * `false` or `null` if the file has no quotes around its values
+   */
+  quote: string | boolean | null
   escape: string
   headers: boolean | HeaderTransformFunction | HeaderArray
   renameHeaders: boolean
@@ -1879,7 +1945,7 @@ export interface Csv {
   ): Promise<Worksheet>
 
   /**
-   * Create input stream for reading
+   * @deprecated It only throws an error. Use `read()`
    */
   createInputStream(
     options?: Partial<CsvReadOptions>,
@@ -1931,7 +1997,11 @@ export interface CellMatrix {
   // that bring the ranges of the whole workbook to more than about 1,000,000, also
   // what is left of them after a removal or a splice. Their cells have no objects:
   // findCellAt(), forEach() and map() leave them out.
-  bigRanges: Set<Range>
+  bigRanges: Iterable<Range> & {
+    readonly size: number
+    has(range: Range): boolean
+    forEach(callback: (range: Range) => void): void
+  }
   addCell(addressStr: string): void
   getCell(addressStr: string): Cell
   findCell(addressStr: string): Cell | undefined
@@ -1967,7 +2037,7 @@ export interface DefinedNames {
   getMatrix(name: string): CellMatrix
   // add a name to a cell. locStr in the form SheetName!$col$row or SheetName!$c1$r1:$c2:$r2
   add(locStr: string, name?: string): void
-  addEx(location: string | Location, name: string): Cell
+  addEx(location: string | Location, name: string): void
 
   remove(locStr: string | Location, name: string): void
   removeEx(location: string | Location, name: string): void
@@ -2008,6 +2078,11 @@ export interface WorkbookModel {
   contentStatus: string
   themes: string[]
   defaultStyle?: Partial<Style>
+  normalStyle?: Partial<Style>
+  /**
+   * the parts of a file for its links to other workbooks, such as `[1]Sheet1!A1` in a formula
+   */
+  externalLinks?: { xml: string; rels?: string }[]
   media: Media[]
 }
 
@@ -2089,10 +2164,11 @@ export class Workbook {
 
 export interface TableStyleProperties {
   /**
-   * The colour theme of the table
+   * The colour theme of the table, or null for none
    * @default 'TableStyleMedium2'
    */
   theme?:
+    | null
     | 'TableStyleDark1'
     | 'TableStyleDark10'
     | 'TableStyleDark11'
@@ -2186,8 +2262,8 @@ export interface TableColumnProperties {
    */
   filterButton?: boolean
   /**
-   * Label to describe the totals row (first column)
-   * @default 'Total'
+   * Text for the totals row if the column has no totals function. Default is
+   * `'Total'` in the first column
    */
   totalsRowLabel?: string
   /**
@@ -2273,13 +2349,15 @@ export type TableColumn = Required<
     | 'calculatedColumnFormula'
     | 'calculatedColumnFormulaIsArray'
     | 'totalsRowFormulaIsArray'
+    | 'totalsRowResult'
   >
->
+> &
+  Pick<TableColumnProperties, 'totalsRowResult'>
 
 export interface Table
   extends
     Required<Omit<TableProperties, 'columns' | 'rows' | 'style'>>,
-    Required<TableStyleProperties> {
+    TableStyleProperties {
   /**
    * Commit changes
    */
@@ -2287,7 +2365,7 @@ export interface Table
   /**
    * Remove a rows of data
    */
-  removeRows: (rowIndex: number, count?: number) => void
+  removeRows(rowIndex: number, count?: number): void
   /**
    * Add a row of data, either insert at rowNumber or append
    */
@@ -2300,15 +2378,15 @@ export interface Table
    * Add a new column, including column defn and values
    * inserts at colNumber or adds to the right
    */
-  addColumn: (
+  addColumn(
     column: TableColumnProperties,
     values: any[],
     colIndex?: number,
-  ) => void
+  ): void
   /**
    * Remove a column with data
    */
-  removeColumns: (colIndex: number, count?: number) => void
+  removeColumns(colIndex: number, count?: number): void
 }
 
 export namespace stream {
@@ -2375,7 +2453,13 @@ export namespace stream {
     }
 
     class WorkbookWriter extends Workbook {
-      constructor(options: Partial<WorkbookStreamWriterOptions>)
+      constructor(options?: Partial<WorkbookStreamWriterOptions>)
+      /**
+       * Where the workbook is written to. If the options have neither `stream` nor
+       * `filename`, this keeps the workbook in memory, to be read or piped from here
+       */
+      readonly stream: import('stream').Writable &
+        Pick<import('stream').Duplex, 'read'>
       // commit all worksheets, then add suplimentary files
       commit(): Promise<void>
       addStyles(): Promise<void>
