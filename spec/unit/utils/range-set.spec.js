@@ -75,6 +75,21 @@ describe('RangeSet', () => {
     expect(set.size).to.equal(0)
   })
 
+  it('makes a copy in which the same range wins', () => {
+    const [first, last] = [new Range('B2:C9'), new Range('A1:B9')]
+    const set = new RangeSet([first, last])
+    const rest = new Range('B3:C9')
+    set.replace(first, [rest])
+    const copy = set.copy()
+    expect(copy.find({ row: 3, col: 2 })).to.equal(last)
+    expect(copy.find({ row: 3, col: 3 })).to.equal(rest)
+
+    copy.delete(last)
+    expect(copy.find({ row: 3, col: 2 })).to.equal(rest)
+    expect(set.find({ row: 3, col: 2 })).to.equal(last)
+    expect(new RangeSet([first, last]).copy().size).to.equal(2)
+  })
+
   it('finds nothing after clear()', () => {
     const range = new Range('B2:C9')
     const set = new RangeSet([range])

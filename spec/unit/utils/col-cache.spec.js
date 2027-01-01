@@ -129,6 +129,29 @@ describe('colCache', () => {
     })
   })
 
+  it('reads small letters as capitals', () => {
+    expect(colCache.decodeAddress('$xfd$12')).to.deep.equal({
+      address: 'XFD12',
+      col: 16384,
+      row: 12,
+      $col$row: '$XFD$12',
+    })
+    expect(colCache.decode('c5:d9').dimensions).to.equal('C5:D9')
+    expect(colCache.decodeEx("'a b'!a:b")).to.deep.include({
+      sheetName: 'a b',
+      dimensions: 'A1:B1048576',
+    })
+  })
+
+  it('leaves out the name of a sheet', () => {
+    const b2 = colCache.decodeAddress('B2')
+    ;["'data'!$B$2", 'Data!B2', "'my b2 c'!B2", "'Now!'!B$2", '!B2'].forEach(
+      (address) => {
+        expect(colCache.decodeAddress(address)).to.deep.equal(b2)
+      },
+    )
+  })
+
   describe('with a malformed address', () => {
     it('tolerates a missing row number', () => {
       expect(colCache.decodeAddress('$B')).to.deep.equal({

@@ -315,6 +315,53 @@ describe('Workbook', () => {
       expect(wb.definedNames.getRanges('x').ranges).to.deep.equal(['a!$A$1'])
     })
 
+    it('are checked in a model if they are new or taken', () => {
+      const [first, second] = ['data', 'other'].map((name) => {
+        const wb = new Excel.Workbook()
+        wb.addWorksheet(name)
+        wb.addWorksheet('last')
+        return wb
+      })
+      const namesOf = (...models) => {
+        const wb = new Excel.Workbook()
+        wb.model = {
+          ...first.model,
+          sheets: undefined,
+          worksheets: models.map((model, i) => ({ ...model, id: i + 1 })),
+        }
+        return wb.worksheets.map(({ name }) => name)
+      }
+      const [data, last] = first.model.worksheets
+      const [other, otherLast] = second.model.worksheets
+      const error = 'Worksheet name already exists'
+      const clone = (model) => JSON.parse(JSON.stringify(model))
+
+      expect(namesOf(data, last, other)).to.deep.equal([
+        'data',
+        'last',
+        'other',
+      ])
+      expect(namesOf(clone(data), last)).to.deep.equal(['data', 'last'])
+      expect(namesOf({ ...data, name: 'x'.repeat(40) })).to.deep.equal([
+        'x'.repeat(31),
+      ])
+      ;[
+        [data, { ...last, name: 'DATA' }],
+        [{ ...data, name: 'LAST' }, last],
+        [last, otherLast],
+        [data, data],
+        [data, clone(data)],
+      ].forEach((models) => {
+        expect(() => namesOf(...models)).to.throw(error)
+      })
+      expect(() => namesOf({ ...data, name: 'a/b' })).to.throw('cannot include')
+
+      // but not those of a file
+      data.name = 'a/b'
+      first._worksheets[1]._name = 'a/b'
+      expect(namesOf(first.model.worksheets[0])).to.deep.equal(['a/b'])
+    })
+
     it('must be text in a model too', () => {
       const wb = new Excel.Workbook()
       const sheet = wb.addWorksheet('a').model

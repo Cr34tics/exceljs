@@ -39,7 +39,7 @@
     "showInputMessage": true,
     "showErrorMessage": true,
     "formulae": [5],
-    "errorStyle": "error",
+    "errorStyle": "stop",
     "errorTitle": "Five",
     "error": "The value must not be Five"
   },

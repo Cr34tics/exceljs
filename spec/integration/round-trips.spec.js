@@ -365,11 +365,42 @@ describe('Round trips', () => {
       workbook.removeWorksheet('c')
       expect(await view()).to.equal('/></bookViews>')
       expect(workbook.views).to.deep.equal([{ firstSheet: 1, activeTab: 2 }])
+      workbook.views = [{ activeTab: -1 }]
+      expect(await view()).to.equal('/></bookViews>')
 
       // no list, so there is nothing to write
       workbook.views = { activeTab: 0 }
       const saved = await workbook.xlsx.writeBuffer()
       expect(read(saved, WORKBOOK)).not.to.contain('bookViews')
+    })
+
+    // or it would be shown
+    it('opens with a sheet that is not hidden', async () => {
+      const tabsOf = (saved) => {
+        const views = /<workbookView .*?(?: activeTab="(\d)")?\/>/g
+        return [...read(saved, WORKBOOK).matchAll(views)].map(([, tab]) => tab)
+      }
+      const save = async (states, views) => {
+        const workbook = new ExcelJS.Workbook()
+        const writer = new ExcelJS.stream.xlsx.WorkbookWriter()
+        ;[workbook, writer].forEach((wb) => {
+          wb.views = views
+          states.forEach((state, i) => wb.addWorksheet(`sheet${i}`, { state }))
+        })
+        await writer.commit()
+        const tabs = tabsOf(await workbook.xlsx.writeBuffer())
+        expect(tabsOf(writer.stream.read())).to.deep.equal(tabs)
+        return tabs
+      }
+      const states = ['hidden', 'veryHidden', undefined, 'hidden']
+      expect(await save(states, [])).to.deep.equal(['2'])
+      const views = [{}, { activeTab: 1 }, { activeTab: 2 }, { activeTab: 3 }]
+      expect(await save(states, views)).to.deep.equal(['2', '2', '2', '2'])
+      expect(views[1]).to.deep.equal({ activeTab: 1 })
+      // not if there is none, or no need
+      expect(await save(['hidden'], [])).to.deep.equal([])
+      expect(await save(['visible', 'hidden'], [])).to.deep.equal([])
+      expect(await save(['visible', 'hidden'], [{}])).to.deep.equal([undefined])
     })
 
     it('removes the pivot table of a sheet with the sheet', async () => {
@@ -1014,7 +1045,7 @@ describe('Round trips', () => {
         Readable.from(['__proto__,b\n1,2\n']),
         { parserOptions: { headers: true } },
       )
-      expect(worksheet.getRow(1).values).to.deep.equal([, , 2])
+      expect(worksheet.getRow(1).values).to.deep.equal([, 1, 2])
     })
 
     it('takes the headers of the parser', async () => {
@@ -1026,7 +1057,16 @@ describe('Round trips', () => {
         return worksheet.getSheetValues().slice(1)
       }
       expect(await values('1,2\n')).to.deep.equal([[, 1, 2]])
-      expect(await values('a,,b\n1,2,3\n', true)).to.deep.equal([[, 1, 2, 3]])
+      expect(await values('a,,b,\n1,2,3,4\n', true)).to.deep.equal([
+        [, 1, 2, 3, 4],
+      ])
+      const names = ['', '__proto__', 'b', '', '__proto__']
+      const row = [, 1, 2, 3, 4, 5]
+      const line = '1,2,3,4,5\n'
+      expect(await values(line, names)).to.deep.equal([row])
+      // (a function gets the first line)
+      const rows = await values(line.repeat(2), () => names)
+      expect(rows).to.deep.equal([row])
       const map = (value) => value.trim()
       expect(await values('a,b\n1 \n', true, { map })).to.deep.equal([
         [, '1', ''],

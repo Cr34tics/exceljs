@@ -38,11 +38,10 @@ The workbook and its components define a simple JavaScript Object model which ca
         "right": 6
     },
 
-    // setting for enable fit to page (default: false)
-    fitToPage: false,
-
     // setting for page
     pageSetup: {
+        // setting for enable fit to page (default: false)
+        fitToPage: false,
         paperSize: 9,
         scale: 100,
         firstPageNumber: 0,
@@ -50,24 +49,24 @@ The workbook and its components define a simple JavaScript Object model which ca
         fitToHeight: 1,
         pageOrder: "downThenOver",
         orientation: "portrait", // (portrait | landscape)
-        usePrinterDefaults: "false",
-        blackAndWhite: "false",
-        draft: "false",
-        cellComments: "none",
-        useFirstPageNumber: "false",
+        usePrinterDefaults: false,
+        blackAndWhite: false,
+        draft: false,
+        cellComments: "None",
+        useFirstPageNumber: false,
         horizontalDpi: 300,
         verticalDpi: 300,
-        copies: 1
-    },
+        copies: 1,
 
-    // setting for margins
-    pageMargins: {
-        left: 0.7,
-        right:0.7,
-        top: 0.75,
-        bottom: 0.75,
-        header: 0.3,
-        footer: 0.3
+        // setting for margins
+        margins: {
+            left: 0.7,
+            right: 0.7,
+            top: 0.75,
+            bottom: 0.75,
+            header: 0.3,
+            footer: 0.3
+        }
     }
 }
 ```
@@ -128,7 +127,7 @@ A merge of more than 100,000 cells does not create its cells. Only `mergeCells()
 ```javascript
 {
     address: "B1",
-    type: 2,
+    type: 3,
     value: "Hello, World!"
 }
 ```
@@ -138,7 +137,7 @@ A merge of more than 100,000 cells does not create its cells. Only `mergeCells()
 ```javascript
 {
     address: "C1",
-    type: 3,
+    type: 4,
     value: new Date()
 }
 ```
@@ -148,7 +147,7 @@ A merge of more than 100,000 cells does not create its cells. Only `mergeCells()
 ```javascript
 {
     address: "D1",
-    type: 4,
+    type: 6,
     formula: "A1+A2",
     result: 7
 }

@@ -140,8 +140,6 @@ describe('DefinedNames', () => {
     dn.model = [
       { name: 'eq', ranges: ['"="'] },
       { name: 'ref', ranges: ['#REF!'] },
-      { name: 'lower', ranges: ['Sheet3!$a$1:$b$200000'] },
-      { name: 'lower cell', ranges: ['Sheet3!$c$3'] },
       { name: 'row 0', ranges: ['Sheet3!$A$0:$B$2'] },
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
@@ -151,6 +149,39 @@ describe('DefinedNames', () => {
       { name: 'single', ranges: ['Sheet3!$A$1'] },
       { name: 'range', ranges: ['Sheet3!$A$2:$F$2228'] },
     ])
+  })
+
+  it('reads small letters as capitals', () => {
+    const dn = new DefinedNames()
+    dn.model = [
+      { name: 'range', ranges: ['Sheet3!$a$1:$b$200000'] },
+      { name: 'columns', ranges: ['Sheet3!$c:$d'] },
+    ]
+    dn.add('Sheet3!e5', 'cell')
+
+    expect(dn.model).to.deep.equal([
+      { name: 'range', ranges: ['Sheet3!$A$1:$B$200000'] },
+      { name: 'columns', ranges: ['Sheet3!$C$1:$D$1048576'] },
+      { name: 'cell', ranges: ['Sheet3!$E$5'] },
+    ])
+  })
+
+  it('takes a text or a location everywhere', () => {
+    const location = colCache.decodeEx('s!B2')
+    ;['s!B2', location].forEach((place) => {
+      const dn = new DefinedNames()
+      dn.add(place, 'a')
+      dn.addEx(place, 'b')
+      dn.add('s!A1:C3', 'c')
+      expect(dn.getNames(place)).to.deep.equal(['a', 'b', 'c'])
+      expect(dn.getNamesEx(place)).to.deep.equal(['a', 'b', 'c'])
+      dn.remove(place, 'a')
+      dn.removeEx(place, 'b')
+      expect(dn.getNames('s!B2')).to.deep.equal(['c'])
+      dn.removeAllNames(place)
+      expect(dn.getNames('s!B2')).to.deep.equal([])
+      expect(dn.getNames('s!A1')).to.deep.equal(['c'])
+    })
   })
 
   it('does not add half a range', () => {
@@ -251,7 +282,7 @@ describe('DefinedNames', () => {
       dn.model = [{ name: 'big', ranges: ['s!$A$1:$J$20000'] }]
       for (let row = 1; row <= 50; row++) dn.remove(`s!C${row}`, 'big')
 
-      expect(dn.getMatrix('big').bigRanges).to.have.lengthOf(1)
+      expect(dn.getMatrix('big').bigRanges.size).to.equal(1)
       expectRanges('s!$A$1:$B$50', 's!$D$1:$J$50', 's!$A$51:$J$20000')
     })
 
@@ -260,7 +291,7 @@ describe('DefinedNames', () => {
       const rows = names.map((i) => `s!$${2 * i}:$${2 * i}`)
       const cells = names.map((i) => `s!$A$${2 * i + 1}`)
       dn.model = [{ name: 'big', ranges: [...rows, ...cells] }]
-      expect(dn.getMatrix('big').bigRanges).to.have.lengthOf(20000)
+      expect(dn.getMatrix('big').bigRanges.size).to.equal(20000)
     })
 
     it('can have very many of them', function () {
@@ -390,7 +421,7 @@ describe('DefinedNames', () => {
     dn.add('s!A1:B5', 'n')
     dn.remove('s!$A$1:$B$2', 'n')
     // these are no cells
-    ;['s!a4', 's!A', 's!4'].forEach((address) => dn.remove(address, 'n'))
+    ;['s!A', 's!4'].forEach((address) => dn.remove(address, 'n'))
 
     expect(dn.getRanges('n').ranges).to.deep.equal(['s!$A$3:$B$5'])
   })
@@ -472,8 +503,8 @@ describe('DefinedNames', () => {
     const ranges = [
       ...each(40000, (i) => `s!$A$${i + 1}:$B$${i + 1}`),
       ...each(20000, (i) => `s!$D$${i + 1}`),
-      // no cells, because the column is not a letter from A to Z
-      ...each(5000, (i) => `s!$e$1:$e$${1048576 - i}`),
+      // no cells, because there is no row 0
+      ...each(5000, (i) => `s!$E$0:$E$${1048576 - i}`),
     ]
     dn._setModel([{ name: 'n', ranges }], { cells: 1000000 })
 

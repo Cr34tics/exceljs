@@ -102,4 +102,48 @@ describe('Values of cells in files', () => {
       }
     }
   })
+
+  ;[false, true].forEach((date1904) => {
+    it(`reads times that are stored as text, with date1904 = ${date1904}`, async () => {
+      const wb = new ExcelJS.Workbook()
+      wb.properties.date1904 = date1904
+      const cell = wb.addWorksheet('Hello').getCell('A1')
+      cell.value = 1
+      cell.numFmt = 'hh:mm:ss'
+      const files = unzipSync(new Uint8Array(await wb.xlsx.writeBuffer()))
+      const name = 'xl/worksheets/sheet1.xml'
+      files[name] = strToU8(
+        strFromU8(files[name]).replace(
+          /<c r="A1".*?<\/c>/,
+          `<c r="A1" s="1" t="d"><v> 10:11:12 </v></c>
+          <c r="B1" s="1" t="d"><f>A1</f><v>T10:11:12.5</v></c>
+          <c r="C1" t="d"><v>12:00Z</v></c>`,
+        ),
+      )
+      const file = Buffer.from(zipSync(files))
+      const day = date1904 ? '1904-01-01' : '1899-12-30'
+      const check = (row) => {
+        expect(row.getCell('A').value.toJSON()).to.equal(`${day}T10:11:12.000Z`)
+        expect(row.getCell('B').result.toJSON()).to.equal(
+          `${day}T10:11:12.500Z`,
+        )
+        expect(row.getCell('C').value).to.equal(0.5)
+      }
+
+      const wb2 = new ExcelJS.Workbook()
+      await wb2.xlsx.load(file)
+      check(wb2.getWorksheet('Hello').getRow(1))
+
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(
+        Readable.from([file]),
+        { styles: 'cache' },
+      )
+      const rows = []
+      for await (const worksheet of reader) {
+        for await (const row of worksheet) rows.push(row)
+      }
+      expect(rows).to.have.length(1)
+      check(rows[0])
+    })
+  })
 })

@@ -23,6 +23,12 @@ describe('Anchor', () => {
         worksheet.getColumn(anchor.nativeCol + 1).width * 10000,
       )
     })
+    it('should colWidth equals 640000 when column has a width of 9', () => {
+      const properties = { defaultColWidth: 8.6 }
+      const worksheet = new Excel.Workbook().addWorksheet('S', { properties })
+      worksheet.getColumn(1).width = 9
+      expect(new Anchor(worksheet).colWidth).to.equal(640000)
+    })
   })
   describe('rowHeight', () => {
     it('should rowHeight equals 180000 when worksheet is undefined', () => {
